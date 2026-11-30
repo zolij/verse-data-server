@@ -61,6 +61,7 @@ type state struct {
 	bytes      int
 	maxSeen    int
 	retention  time.Duration
+	clock      func() time.Time
 }
 
 func newState(epoch string, maxClients, maxBytes, maxSeen int, retention time.Duration) *state {
@@ -68,7 +69,7 @@ func newState(epoch string, maxClients, maxBytes, maxSeen int, retention time.Du
 		clients: make(map[string]ClientState), owners: make(map[string]uint64),
 		epoch: epoch, seen: make(map[dedupKey]*list.Element), expiries: list.New(),
 		subs: make(map[*subscription]struct{}), rates: make(map[string]rateBucket), maxClients: maxClients,
-		maxBytes: maxBytes, maxSeen: maxSeen, retention: retention,
+		maxBytes: maxBytes, maxSeen: maxSeen, retention: retention, clock: time.Now,
 	}
 }
 
@@ -148,9 +149,10 @@ func (s *state) accept(id string, owner uint64, batchID string, raw []byte, now 
 	if s.owners[id] != owner {
 		return false, errSuperseded
 	}
+	committedAt := s.clock()
 	for s.expiries.Len() > 0 {
 		entry := s.expiries.Front().Value.(dedupEntry)
-		if now.Before(entry.expires) {
+		if committedAt.Before(entry.expires) {
 			break
 		}
 		delete(s.seen, entry.key)
@@ -169,7 +171,7 @@ func (s *state) accept(id string, owner uint64, batchID string, raw []byte, now 
 		return false, errCapacity
 	}
 	payload := append(json.RawMessage(nil), raw...)
-	expires := now.Add(s.retention)
+	expires := committedAt.Add(s.retention)
 	now = now.UTC()
 	client.Batch = payload
 	client.ReceivedAt = &now

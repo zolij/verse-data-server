@@ -279,7 +279,8 @@ func (s *Server) watchCredential(ctx context.Context, cancel context.CancelFunc,
 }
 
 func (s *Server) listClients(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.creds.authorize(r.Header.Get("Authorization"), "reader"); !ok {
+	identity, ok := s.creds.authorize(r.Header.Get("Authorization"), "reader")
+	if !ok {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
@@ -299,6 +300,9 @@ func (s *Server) listClients(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for i, client := range clients {
+		if !s.creds.valid(identity) {
+			return
+		}
 		data, err := json.Marshal(client)
 		if err != nil {
 			log.Printf("encode client snapshot: %v", err)

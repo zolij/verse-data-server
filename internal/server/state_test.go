@@ -13,6 +13,7 @@ func TestReplayAndTakeover(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Now()
+	s.clock = func() time.Time { return now }
 	if duplicate, err := s.accept("a", owner, "id", []byte("first"), now); err != nil || duplicate {
 		t.Fatalf("first: duplicate=%v err=%v", duplicate, err)
 	}
@@ -34,7 +35,8 @@ func TestReplayAndTakeover(t *testing.T) {
 	if len(clients) != 1 || !clients[0].Connected {
 		t.Fatal("old disconnect changed new owner")
 	}
-	if _, err := s.accept("a", next, "id", []byte("later"), now.Add(time.Hour)); err != nil {
+	now = now.Add(time.Hour)
+	if _, err := s.accept("a", next, "id", []byte("later"), now); err != nil {
 		t.Fatalf("expired replay: %v", err)
 	}
 }
