@@ -129,8 +129,19 @@ func (p *pilot) next(end time.Time, interval time.Duration) (batch, error) {
 	} else {
 		snapshot("actor.state.locomotion", "ACTOR_LOCOMOTION_STATE_SEATED")
 		snapshot("actor.state.crew_role", "ACTOR_CREW_ROLE_PILOT")
-		snapshot("vehicle.state.name", fmt.Sprintf("Synthetic vessel %02d", p.index+1))
-		snapshot("vehicle.state.class_name", []string{"demo_courier", "demo_cargo", "demo_scout"}[p.index%3])
+		vessels := [...]struct{ name, className string }{
+			{"Avenger Titan", "AEGS_Avenger_Titan"},
+			{"Cutlass Black", "DRAK_Cutlass_Black"},
+			{"Corsair", "DRAK_Corsair"},
+			{"Prospector", "MISC_Prospector"},
+			{"Gladius", "AEGS_Gladius"},
+			{"Carrack", "ANVL_Carrack"},
+			{"C2 Hercules", "CRUS_Starlifter_C2"},
+			{"Freelancer", "MISC_Freelancer"},
+		}
+		vessel := vessels[(p.index-p.index/5)%len(vessels)]
+		snapshot("vehicle.state.name", vessel.name)
+		snapshot("vehicle.state.class_name", vessel.className)
 		snapshot("vehicle.state.type", "VEHICLE_TYPE_SPACESHIP")
 		cycle := func(t time.Time) float64 {
 			return math.Mod(math.Max(0, t.Sub(p.start).Seconds())+float64(p.index%6)*20, 120)

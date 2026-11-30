@@ -9,15 +9,19 @@ credentials or production server changes are required.
 The ten synthetic pilots have different names, sectors and vessel classes on
 the same demo shard (game server), representing one fleet operation.
 Two are on foot; the others go through staggered parked, takeoff,
-cruise and landing phases. Speed and heart rate change continuously, fuel
+cruise and landing phases. The eight vessels use real Star Citizen model names
+and game class identifiers: Avenger Titan, Cutlass Black, Corsair, Prospector,
+Gladius, Carrack, C2 Hercules and Freelancer. Larger fleets repeat this lineup,
+skipping on-foot members when assigning models. Speed and heart rate change continuously, fuel
 decreases gradually, and shields and vessel hull health vary. Hull health uses
 an illustrative 0–1 demo scale with distinct nominal, damaged and critical
 vessels; it is separate from actor health and absent for on-foot pilots.
 These values do not establish a guaranteed scale for real game telemetry.
 Each batch contains a complete selected
-snapshot and statistics computed from five synthetic samples. Names, places,
-units and values are illustrative; they are not claims about the game. A spawn
-event appears in the first batch. All identifiers and data are synthetic.
+snapshot and statistics computed from five synthetic samples. Pilots, places,
+units and values are illustrative, not measurements of those ships in the game.
+A spawn event appears in the first batch. Session/writer identifiers and all
+telemetry values are synthetic; only the vessel model identities are real.
 
 ## Safety and prerequisites
 

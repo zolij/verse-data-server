@@ -244,6 +244,7 @@ func TestTelemetryChangesWithTime(t *testing.T) {
 func TestVesselHullTelemetry(t *testing.T) {
 	now := time.Now()
 	levels := make(map[float64]bool)
+	models := make(map[string]bool)
 	changed := false
 	for index := 0; index < 10; index++ {
 		p, err := newPilot(index, now)
@@ -264,8 +265,23 @@ func TestVesselHullTelemetry(t *testing.T) {
 			if exists {
 				t.Fatal("on-foot pilot received fabricated vessel health")
 			}
+			if _, exists := first.Snapshot["vehicle.state.class_name"]; exists {
+				t.Fatal("on-foot pilot received a vessel model")
+			}
 			continue
 		}
+		model, ok := first.Snapshot["vehicle.state.class_name"].Value.(string)
+		if !ok || model == "" || strings.HasPrefix(model, "demo_") {
+			t.Fatalf("expected a real game vessel class, got %q", model)
+		}
+		vesselName, ok := first.Snapshot["vehicle.state.name"].Value.(string)
+		if !ok || vesselName == "" || strings.HasPrefix(vesselName, "Synthetic") {
+			t.Fatalf("expected a real vessel model name, got %q", vesselName)
+		}
+		if later.Snapshot["vehicle.state.name"].Value != vesselName || later.Snapshot["vehicle.state.class_name"].Value != model {
+			t.Fatal("vessel identity changed between batches")
+		}
+		models[model] = true
 		hull, ok := value.Value.(float64)
 		if !exists || !ok || hull < 0 || hull > 1 || value.LastKnown {
 			t.Fatalf("invalid hull telemetry for pilot %d: %+v", index, value)
@@ -282,5 +298,8 @@ func TestVesselHullTelemetry(t *testing.T) {
 	}
 	if len(levels) < 4 || !changed {
 		t.Fatal("demo hull telemetry must show distinct vessel conditions and change over time")
+	}
+	if len(models) != 8 {
+		t.Fatalf("expected eight distinct vessel models, got %d", len(models))
 	}
 }
