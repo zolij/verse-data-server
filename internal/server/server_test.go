@@ -269,8 +269,37 @@ func TestDuplicateJSONKeysRejected(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	payload := strings.Replace(batch, `"sequence":1`, `"sequence":1,"sequence":2`, 1)
 	if _, err := validateBatch(schema, []byte(payload)); err == nil {
 		t.Fatal("duplicate key accepted")
+	}
+}
+
+func TestTakeoverAtWriterCapacity(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "credentials.json")
+	content := fmt.Sprintf(`{"credentials":[{"id":"a","key":%q,"role":"writer"}]}`, writerKey)
+	if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+		t.Fatal(err)
+	}
+	config := DefaultConfig(path)
+	config.MaxWriters = 1
+	s, err := New(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(s.Handler())
+	defer server.Close()
+	defer s.Close()
+	first := dial(t, server.URL, writerKey)
+	exchange(t, first, batch)
+	second := dial(t, server.URL, writerKey)
+	if ack := exchange(t, second, batch); ack["type"] != "telemetry.ack" {
+		t.Fatalf("replay reply: %v", ack)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if _, _, err := first.Read(ctx); err == nil || errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("previous connection not closed: %v", err)
 	}
 }
