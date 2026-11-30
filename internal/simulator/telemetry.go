@@ -117,7 +117,7 @@ func (p *pilot) next(end time.Time, interval time.Duration) (batch, error) {
 	}
 	snapshot("game.state", "GAME_STATE_IN_GAME")
 	snapshot("game.game_mode", "Synthetic demo")
-	snapshot("game.debug.shard_name", fmt.Sprintf("Demo shard %d", p.index%3+1))
+	snapshot("game.debug.shard_name", "Demo shard 1")
 	snapshot("actor.state.player_name", fmt.Sprintf("Synthetic pilot %02d", p.index+1))
 	snapshot("actor.state.location.hierarchy.display_name", []string{"Demo system", fmt.Sprintf("Demo sector %d", p.index%4+1)})
 	numeric("actor.vitals.heart_rate", func(t time.Time) float64 { return 68 + float64(p.index%8)*2 + 4*wave(t, 12) })
@@ -161,6 +161,9 @@ func (p *pilot) next(end time.Time, interval time.Duration) (batch, error) {
 		})
 		numeric("vehicle.state.shields.level", func(t time.Time) float64 {
 			return 0.75 + 0.08*wave(t, 20)
+		})
+		numeric("vehicle.state.health", func(t time.Time) float64 {
+			return math.Min(1, 0.96-float64(p.index%4)*0.24+0.04*wave(t, 18))
 		})
 		snapshot("vehicle.state.lights_enabled", landed)
 	}

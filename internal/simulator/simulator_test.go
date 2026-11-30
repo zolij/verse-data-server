@@ -220,6 +220,7 @@ func TestTelemetryChangesWithTime(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	a, err := p.next(now.Add(5*time.Second), 5*time.Second)
 	if err != nil {
 		t.Fatal(err)
@@ -237,5 +238,49 @@ func TestTelemetryChangesWithTime(t *testing.T) {
 	}
 	if len(a.Events) != 1 || len(b.Events) != 0 {
 		t.Fatal("spawn event should occur once")
+	}
+}
+
+func TestVesselHullTelemetry(t *testing.T) {
+	now := time.Now()
+	levels := make(map[float64]bool)
+	changed := false
+	for index := 0; index < 10; index++ {
+		p, err := newPilot(index, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		first, err := p.next(now.Add(5*time.Second), 5*time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		later, err := p.next(now.Add(35*time.Second), 5*time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := "vehicle.state.health"
+		value, exists := first.Snapshot[path]
+		if index%5 == 4 {
+			if exists {
+				t.Fatal("on-foot pilot received fabricated vessel health")
+			}
+			continue
+		}
+		hull, ok := value.Value.(float64)
+		if !exists || !ok || hull < 0 || hull > 1 || value.LastKnown {
+			t.Fatalf("invalid hull telemetry for pilot %d: %+v", index, value)
+		}
+		stats := first.Statistics[path]
+		if stats.Count != 5 || stats.Min > stats.Mean || stats.Mean > stats.Max || stats.Last != hull {
+			t.Fatalf("invalid hull statistics: %+v", stats)
+		}
+		levels[hull] = true
+		changed = changed || hull != later.Snapshot[path].Value
+		if first.Snapshot["game.debug.shard_name"].Value != "Demo shard 1" {
+			t.Fatal("fleet operation should share one game server")
+		}
+	}
+	if len(levels) < 4 || !changed {
+		t.Fatal("demo hull telemetry must show distinct vessel conditions and change over time")
 	}
 }
