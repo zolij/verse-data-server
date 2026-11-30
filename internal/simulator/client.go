@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math/rand/v2"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -121,24 +122,22 @@ func runPilot(ctx context.Context, endpoint string, credential Credential, p *pi
 				if resp.StatusCode >= 300 && resp.StatusCode < 500 && resp.StatusCode != 408 && resp.StatusCode != 429 {
 					return permanentError{fmt.Sprintf("handshake rejected (HTTP %d)", resp.StatusCode)}
 				}
-				if resp.StatusCode == 429 {
-					if seconds, err := strconv.Atoi(resp.Header.Get("Retry-After")); err == nil && seconds >= 1 && seconds <= 86400 {
-						delay = time.Duration(seconds) * time.Second
-					}
+				if resp.StatusCode == 429 || resp.StatusCode == 503 {
+					delay = retryAfter(resp.Header.Get("Retry-After"), time.Now(), delay)
 				}
 			}
 			if ctx.Err() != nil {
 				return nil
 			}
-			log.Printf("%s: connection unavailable; retrying", credential.ID)
-			if wait(ctx, delay) != nil {
+			log.Printf("%q: connection unavailable; retrying", credential.ID)
+			if wait(ctx, delay+jitter()) != nil {
 				return nil
 			}
 			backoff = min(backoff*2, 60*time.Second)
 			continue
 		}
-		log.Printf("%s: connected", credential.ID)
-		err = runConnection(ctx, conn, p, interval, &pending)
+		log.Printf("%q: connected", credential.ID)
+		err = runConnection(ctx, conn, p, interval, &pending, func() { backoff = time.Second })
 		conn.CloseNow()
 		if ctx.Err() != nil {
 			return nil
@@ -152,8 +151,8 @@ func runPilot(ctx context.Context, endpoint string, credential Credential, p *pi
 		if errors.As(err, &retry) && retry.delay > delay {
 			delay = retry.delay
 		}
-		log.Printf("%s: disconnected (%v); retrying", credential.ID, err)
-		if wait(ctx, delay) != nil {
+		log.Printf("%q: disconnected (%v); retrying", credential.ID, err)
+		if wait(ctx, delay+jitter()) != nil {
 			return nil
 		}
 		backoff = min(backoff*2, 60*time.Second)
@@ -161,7 +160,22 @@ func runPilot(ctx context.Context, endpoint string, credential Credential, p *pi
 	return nil
 }
 
-func runConnection(ctx context.Context, conn *websocket.Conn, p *pilot, interval time.Duration, pending **pendingBatch) error {
+func jitter() time.Duration { return time.Duration(rand.Int64N(int64(500 * time.Millisecond))) }
+
+func retryAfter(raw string, now time.Time, fallback time.Duration) time.Duration {
+	var delay time.Duration
+	if seconds, err := strconv.ParseInt(raw, 10, 64); err == nil && seconds >= 0 {
+		if seconds > 86400 {
+			seconds = 86400
+		}
+		delay = time.Duration(seconds) * time.Second
+	} else if date, err := http.ParseTime(raw); err == nil && date.After(now) {
+		delay = min(date.Sub(now), 24*time.Hour)
+	}
+	return max(fallback, delay)
+}
+
+func runConnection(ctx context.Context, conn *websocket.Conn, p *pilot, interval time.Duration, pending **pendingBatch, acknowledged func()) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	conn.SetReadLimit(16 << 10)
@@ -230,6 +244,7 @@ func runConnection(ctx context.Context, conn *websocket.Conn, p *pilot, interval
 			return err
 		}
 		*pending = nil
+		acknowledged()
 		timer := time.NewTimer(interval)
 		select {
 		case <-ctx.Done():
@@ -280,7 +295,7 @@ func validateResponse(received response, expected string) error {
 		return permanentError{"unsupported receiver version"}
 	}
 	if message.Type == "telemetry.error" {
-		if message.Code == "rate_limited" && message.RetryAfterSeconds >= 1 && message.RetryAfterSeconds <= 86400 {
+		if message.BatchID == "" && message.Code == "rate_limited" && message.RetryAfterSeconds >= 1 && message.RetryAfterSeconds <= 86400 {
 			return retryError{time.Duration(message.RetryAfterSeconds) * time.Second}
 		}
 		return permanentError{"receiver rejected batch"}
