@@ -33,8 +33,8 @@ func validateBatch(schema *jsonschema.Schema, data []byte) (string, error) {
 	}
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.UseNumber()
-	var value any
-	if err := decoder.Decode(&value); err != nil {
+	value, err := readValue(decoder, 0)
+	if err != nil {
 		return "", err
 	}
 	if err := decoder.Decode(new(any)); err != io.EOF {
@@ -52,4 +52,59 @@ func validateBatch(schema *jsonschema.Schema, data []byte) (string, error) {
 		return "", errors.New("missing batch ID")
 	}
 	return id, nil
+}
+
+func readValue(decoder *json.Decoder, depth int) (any, error) {
+	if depth > 32 {
+		return nil, errors.New("JSON nesting exceeds 32")
+	}
+	token, err := decoder.Token()
+	if err != nil {
+		return nil, err
+	}
+	delim, isDelim := token.(json.Delim)
+	if !isDelim {
+		return token, nil
+	}
+	switch delim {
+	case '{':
+		object := make(map[string]any)
+		for decoder.More() {
+			keyToken, err := decoder.Token()
+			if err != nil {
+				return nil, err
+			}
+			key, ok := keyToken.(string)
+			if !ok {
+				return nil, errors.New("invalid object key")
+			}
+			if _, exists := object[key]; exists {
+				return nil, errors.New("duplicate object key")
+			}
+			value, err := readValue(decoder, depth+1)
+			if err != nil {
+				return nil, err
+			}
+			object[key] = value
+		}
+		if _, err := decoder.Token(); err != nil {
+			return nil, err
+		}
+		return object, nil
+	case '[':
+		array := make([]any, 0)
+		for decoder.More() {
+			value, err := readValue(decoder, depth+1)
+			if err != nil {
+				return nil, err
+			}
+			array = append(array, value)
+		}
+		if _, err := decoder.Token(); err != nil {
+			return nil, err
+		}
+		return array, nil
+	default:
+		return nil, errors.New("unexpected JSON delimiter")
+	}
 }

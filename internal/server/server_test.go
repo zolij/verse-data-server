@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -140,4 +141,136 @@ func TestCredentialRevocationClosesConnection(t *testing.T) {
 
 func errorsIsTimeout(err error) bool {
 	return errors.Is(err, context.DeadlineExceeded)
+}
+
+func TestSSESnapshotThenChange(t *testing.T) {
+	_, httpServer, _ := testServer(t)
+	writer := dial(t, httpServer.URL, writerKey)
+	exchange(t, writer, batch)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, httpServer.URL+"/v1/events", nil)
+	req.Header.Set("Authorization", "Bearer "+readerKey)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	scanner := bufio.NewScanner(resp.Body)
+	scanner.Buffer(make([]byte, 4096), 2<<20)
+	readEvent := func(expected string) {
+		t.Helper()
+		if !scanner.Scan() || scanner.Text() != "event: "+expected {
+			t.Fatalf("expected %s: %q, %v", expected, scanner.Text(), scanner.Err())
+		}
+		if !scanner.Scan() || !strings.HasPrefix(scanner.Text(), "data: ") {
+			t.Fatalf("missing data: %v", scanner.Err())
+		}
+		if !scanner.Scan() || scanner.Text() != "" {
+			t.Fatal("missing event delimiter")
+		}
+	}
+	readEvent("snapshot_begin")
+	readEvent("snapshot_client")
+	readEvent("snapshot_end")
+	other := strings.Replace(batch, "000000000003", "000000000004", 1)
+	exchange(t, writer, other)
+	readEvent("change")
+}
+
+func TestMessageSizeBoundary(t *testing.T) {
+	_, httpServer, _ := testServer(t)
+	conn := dial(t, httpServer.URL, writerKey)
+	padding := strings.Repeat("a", (1<<20)-len(batch))
+	large := strings.Replace(batch, `"app_version":"test"`, `"app_version":"test`+padding+`"`, 1)
+	if len(large) != 1<<20 {
+		t.Fatalf("wrong test size %d", len(large))
+	}
+
+	if ack := exchange(t, conn, large); ack["type"] != "telemetry.ack" {
+		t.Fatalf("boundary ACK: %v", ack)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	large = strings.Replace(large, `"app_version":"test`, `"app_version":"testx`, 1)
+	if err := conn.Write(ctx, websocket.MessageText, []byte(large)); err != nil {
+		t.Fatal(err)
+	}
+	_, _, err := conn.Read(ctx)
+	if websocket.CloseStatus(err) != websocket.StatusMessageTooBig {
+		t.Fatalf("oversized message: %v", err)
+	}
+}
+
+func TestFragmentedBatchAndLostACKReplay(t *testing.T) {
+	s, httpServer, _ := testServer(t)
+	first := dial(t, httpServer.URL, writerKey)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	out, err := first.Writer(ctx, websocket.MessageText)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := out.Write([]byte(batch[:100])); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := out.Write([]byte(batch[100:])); err != nil {
+		t.Fatal(err)
+	}
+	if err := out.Close(); err != nil {
+		t.Fatal(err)
+	}
+	first.CloseNow()
+	var received time.Time
+	for received.IsZero() {
+		clients, _ := s.state.snapshot()
+		if len(clients) == 1 && clients[0].ReceivedAt != nil {
+			received = *clients[0].ReceivedAt
+			break
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal("fragmented batch not committed")
+		default:
+			time.Sleep(time.Millisecond)
+		}
+	}
+	next := dial(t, httpServer.URL, writerKey)
+	for {
+		s.state.mu.Lock()
+		owner := s.state.owners["a"]
+		s.state.mu.Unlock()
+		if owner >= 2 {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			t.Fatal("replacement connection not active")
+		default:
+			time.Sleep(time.Millisecond)
+		}
+	}
+	clients, revision := s.state.snapshot()
+	if len(clients) != 1 || clients[0].ReceivedAt == nil {
+		t.Fatal("missing saved state")
+	}
+	ack := exchange(t, next, batch)
+	if ack["type"] != "telemetry.ack" {
+		t.Fatalf("replay reply: %v", ack)
+	}
+	clients, after := s.state.snapshot()
+	if after != revision || !clients[0].ReceivedAt.Equal(received) {
+		t.Fatal("replay was applied twice")
+	}
+}
+
+func TestDuplicateJSONKeysRejected(t *testing.T) {
+	schema, err := compileSchema()
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload := strings.Replace(batch, `"sequence":1`, `"sequence":1,"sequence":2`, 1)
+	if _, err := validateBatch(schema, []byte(payload)); err == nil {
+		t.Fatal("duplicate key accepted")
+	}
 }

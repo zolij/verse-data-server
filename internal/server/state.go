@@ -40,6 +40,11 @@ type subscription struct {
 	done   chan struct{}
 }
 
+type rateBucket struct {
+	tokens float64
+	at     time.Time
+}
+
 type state struct {
 	mu         sync.Mutex
 	clients    map[string]ClientState
@@ -50,6 +55,7 @@ type state struct {
 	seen       map[dedupKey]*list.Element
 	expiries   *list.List
 	subs       map[*subscription]struct{}
+	rates      map[string]rateBucket
 	maxClients int
 	maxBytes   int
 	bytes      int
@@ -61,9 +67,29 @@ func newState(epoch string, maxClients, maxBytes, maxSeen int, retention time.Du
 	return &state{
 		clients: make(map[string]ClientState), owners: make(map[string]uint64),
 		epoch: epoch, seen: make(map[dedupKey]*list.Element), expiries: list.New(),
-		subs: make(map[*subscription]struct{}), maxClients: maxClients,
+		subs: make(map[*subscription]struct{}), rates: make(map[string]rateBucket), maxClients: maxClients,
 		maxBytes: maxBytes, maxSeen: maxSeen, retention: retention,
 	}
+}
+
+func (s *state) allow(id string, now time.Time) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	bucket, ok := s.rates[id]
+	if !ok {
+		bucket = rateBucket{tokens: 10, at: now}
+	}
+	bucket.tokens += now.Sub(bucket.at).Seconds() * 5
+	if bucket.tokens > 10 {
+		bucket.tokens = 10
+	}
+	bucket.at = now
+	allowed := bucket.tokens >= 1
+	if allowed {
+		bucket.tokens--
+	}
+	s.rates[id] = bucket
+	return allowed
 }
 
 func (s *state) publishLocked(client ClientState) {
@@ -106,6 +132,13 @@ func (s *state) disconnect(id string, owner uint64) {
 	client := s.clients[id]
 	client.Connected = false
 	s.publishLocked(client)
+}
+
+func (s *state) connected(id string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, ok := s.owners[id]
+	return ok
 }
 
 func (s *state) accept(id string, owner uint64, batchID string, raw []byte, now time.Time) (bool, error) {

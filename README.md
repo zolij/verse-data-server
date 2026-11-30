@@ -1,4 +1,172 @@
 # Verse Data Server
 
-An in-memory receiver for Verse Data Gateway telemetry. This project is under
-development; deployment and protocol documentation will accompany the server.
+An in-memory, single-instance receiver for the
+[Verse Data Gateway v1 protocol](https://github.com/zolij/verse-data-gateway/blob/main/docs/PROTOCOL.md).
+Gateway clients send telemetry over authenticated WebSockets. A separate
+authenticated HTTP API provides the latest state and an SSE change stream for
+an independent UI. No game controls or durable telemetry storage are provided.
+
+## Important guarantees and limitations
+
+- One process only: **do not scale the Deployment above one replica**. All
+  telemetry, connection state and replay records disappear on process restart.
+- The gateway protocol specifies deduplication across instances and restarts.
+  This implementation intentionally does **not** satisfy that part of the
+  protocol: it deduplicates by writer identity and batch ID only during one
+  process lifetime and for the configured retention period, at least one hour.
+  An older retry, or a retry after restart, can be accepted again.
+- ACK means the complete validated batch and deduplication record were committed
+  atomically in memory. It does not mean data survived a restart or reached an
+  API reader. When deduplication or state capacity is exhausted, new batches
+  receive a retryable `rate_limited` response instead of a misleading ACK.
+  Existing deduplication entries are not evicted before their retention expires.
+- A writer identity corresponds to one gateway. Only one connection per writer
+  is active; a successful new connection supersedes the old one. A disconnected
+  writer's last batch remains until process exit. Do not reuse an identity for a
+  different gateway without considering that retained state and replay IDs remain.
+- The gateway controls which fields it sends. Fields can contain sensitive
+  player, location or contract information. Every reader key can read **all**
+  writers; this is not per-user isolation. Keep keys out of logs and source
+  control. TLS terminates at the ingress: restrict and protect the ingress-to-pod
+  path separately.
+- Snapshots are replaced, not merged. `connected` describes the receiver
+  connection, not the freshness of the game data; inspect the gateway's
+  `updated_at` and `last_known`. Events and statistics are only those in the
+  latest batch, not a historical archive.
+
+## Configuration and running
+
+Create a credentials JSON file outside the repository. Generate a different
+high-entropy key for each writer and reader, for example with `openssl rand
+-hex 32`. Keys are at least 32 characters and contain no whitespace. The ID
+must be a stable nonempty identifier of at most 128 characters; each role/ID
+pair and each key must be unique.
+
+```json
+{
+  "credentials": [
+    { "id": "gateway-1", "role": "writer", "key": "REPLACE_WITH_RANDOM_WRITER_KEY" },
+    { "id": "dashboard", "role": "reader", "key": "REPLACE_WITH_RANDOM_READER_KEY" }
+  ]
+}
+```
+
+The strings above are placeholders, not usable credentials. Set `CREDENTIALS_FILE`
+to the file path and run the binary. The server listens on `:8080`; it serves
+plain HTTP and expects TLS to be supplied by a trusted reverse proxy. An invalid
+or missing credentials file prevents startup. The entire file is reread every
+second, including after Kubernetes projected Secret updates. An invalid reload
+fails closed and makes readiness fail; revoked active connections are closed.
+Kubernetes Secret projection itself may take longer than the polling interval.
+Do not use a `subPath` mount, which does not receive Secret updates.
+
+| Environment variable | Default | Meaning |
+| --- | ---: | --- |
+| `CREDENTIALS_FILE` | required | Path to JSON credentials |
+| `MAX_CLIENTS` | 256 | Distinct retained writer identities |
+| `MAX_STATE_BYTES` | 268435456 | Total bytes of retained raw batches |
+| `MAX_DEDUP_ENTRIES` | 800000 | Replay records |
+| `DEDUP_RETENTION` | `1h` | Replay retention, at least `1h` |
+| `MAX_WRITERS` | 256 | Concurrent WebSocket connections, plus one temporary takeover slot |
+| `MAX_READERS` | 10 | Concurrent SSE streams and separately concurrent snapshot requests |
+| `READER_BUFFER` | 64 | Pending changes per SSE stream |
+| `MAX_INFLIGHT_BATCHES` | 8 | Concurrent batch validations and commits |
+
+Numbers must be positive integers. The state-byte limit excludes replay
+metadata, validation allocations, buffers, and pending SSE updates: set the pod
+memory limit with ample headroom. One SSE subscriber can retain up to
+`READER_BUFFER` batch references, each up to 1 MiB. The in-memory replay table
+also has per-entry overhead. For example, 200 gateways at one batch per second
+can create 720,000 entries per hour. Benchmark the actual payloads and
+container limits before production use.
+
+Build and test with Go 1.27:
+
+```sh
+go test -race ./...
+go vet ./...
+go build ./cmd/server
+docker build -t verse-data-server:local .
+```
+
+Patch Go and dependencies regularly: Go supports a shorter release window than
+an LTS runtime. No metrics or persistence service is required.
+
+The opt-in synthetic concurrency check is `RUN_LOAD_TEST=1 go test -run
+TestLoad200 -v ./internal/server`. One development run with a 2-CPU, 2-GiB
+container used 200 writers, 10 SSE readers and 600 batches of 519 bytes over
+about 15 seconds; the largest measured ACK latency was below 1 ms. Go's reported
+heap allocation at the end was about 9 MiB. This is a local in-process test,
+not an ingress, production-capacity, maximum-payload or latency guarantee.
+
+## API
+
+All API paths except health checks require `Authorization: Bearer <key>`. Do
+not put keys in URLs. No CORS policy is enabled; serve the future browser UI
+from the same origin through the trusted proxy, or configure a narrowly scoped
+CORS policy at that proxy. Browser SSE must use `fetch` (native `EventSource`
+cannot set the bearer header).
+
+- `GET /v1/telemetry/stream` upgrades authenticated writer requests to WebSocket.
+  Text messages may be fragmented and are limited to 1 MiB. The maximum rate is
+  five messages/second per writer identity with a burst of ten, including
+  across reconnects. Duplicate JSON object keys and nesting over 32 levels are
+  rejected. The gateway's
+  configured endpoint can use `wss://<host>/v1/telemetry/stream`.
+- `GET /v1/clients` returns `{epoch, revision, clients}`. Each client contains
+  its stable `id`, `connected`, its most recent `revision`, and, after a batch
+  arrives, `received_at` and `batch`.
+- `GET /v1/events` is an SSE stream. It starts with `snapshot_begin` containing
+  `{epoch, revision}`, zero or more `snapshot_client` events containing one
+  client object each, and `snapshot_end` containing the same epoch and revision.
+  The snapshot is consistent as of that revision. Subsequent `change` events
+  carry `{epoch, revision, client}`; revisions are monotonically increasing.
+  `heartbeat` events carry `{epoch}`. Buffer the initial snapshot until
+  `snapshot_end`, then apply changes in order. On any disconnect, missing
+  revision or epoch change, discard the partial view and reconnect for a new
+  snapshot. There is no replay cursor. Slow readers are disconnected rather
+  than silently losing changes. SSE response buffering must be disabled.
+- `GET /health/live` and `GET /health/ready` return 204 when healthy. Restrict
+  their exposure at the ingress as appropriate.
+
+## Kubernetes
+
+Adapt [deploy/kubernetes.yaml](deploy/kubernetes.yaml): supply a real image,
+Ingress class, hostname and TLS Secret. Create the credential Secret from a
+local private file, for example:
+
+```sh
+kubectl create secret generic verse-data-server-credentials \
+  --from-file=credentials.json=/secure/path/credentials.json
+kubectl apply -f deploy/kubernetes.yaml
+```
+
+The ingress controller must forward `Authorization` and WebSocket Upgrade,
+support idle connections longer than the gateway's 20-second ping interval and
+10-second pong timeout (at least 60 seconds, preferably 90 or more), and avoid
+buffering SSE. Configure the controller's actual timeout and buffering options;
+the generic Ingress resource cannot express these portably. No redirect or
+browser challenge may intercept the gateway route. Limit direct Service access,
+apply network policies appropriate to the cluster, and secure the internal hop.
+The deployment uses `Recreate` to avoid overlapping independent states. It is
+not highly available: rollout, eviction or restart loses all runtime state.
+
+## Future horizontal scaling
+
+Multiple replicas require a shared state and cross-pod event mechanism: atomic
+deduplication and latest-state updates, globally coherent revisions, fenced
+connection ownership, and gap detection/resynchronization for SSE. Sticky
+sessions alone do not provide these guarantees; a lossy pub/sub feed alone is
+not a consistent snapshot. A future RAM-only backend may outlive individual
+pods but still loses state when the complete backend stops; persistence must be
+explicitly disabled if the runtime-only requirement remains. Backend choice,
+failure semantics, partitioning and capacity need separate design and testing.
+
+This is an independent community project, not affiliated with Cloud Imperium
+Games.
+
+The gateway's actual delivery client was also exercised through a local TLS
+Nginx proxy. During an idle test it reconnected before the second batch, both
+through the proxy and directly; delivery still recovered. A separate WebSocket
+ping test stayed connected through the proxy. The cause of the gateway client's
+idle reconnect has not been established.

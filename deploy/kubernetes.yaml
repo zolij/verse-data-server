@@ -1,0 +1,95 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: verse-data-server
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: verse-data-server
+  template:
+    metadata:
+      labels:
+        app: verse-data-server
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: server
+          image: ghcr.io/zolij/verse-data-server:replace-me
+          ports:
+            - name: http
+              containerPort: 8080
+          env:
+            - name: CREDENTIALS_FILE
+              value: /run/credentials/credentials.json
+          volumeMounts:
+            - name: credentials
+              mountPath: /run/credentials
+              readOnly: true
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 250m
+              memory: 256Mi
+            limits:
+              cpu: "2"
+              memory: 2Gi
+          livenessProbe:
+            httpGet:
+              path: /health/live
+              port: http
+            periodSeconds: 10
+          readinessProbe:
+            httpGet:
+              path: /health/ready
+              port: http
+            periodSeconds: 5
+      volumes:
+        - name: credentials
+          secret:
+            secretName: verse-data-server-credentials
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: verse-data-server
+spec:
+  type: ClusterIP
+  selector:
+    app: verse-data-server
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: verse-data-server
+spec:
+  ingressClassName: replace-me
+  tls:
+    - hosts: [telemetry.example.org]
+      secretName: verse-data-server-tls
+  rules:
+    - host: telemetry.example.org
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: verse-data-server
+                port:
+                  name: http

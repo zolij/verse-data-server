@@ -26,12 +26,13 @@ type Config struct {
 	MaxWriters      int
 	MaxReaders      int
 	ReaderBuffer    int
+	MaxInFlight     int
 }
 
 func DefaultConfig(path string) Config {
 	return Config{CredentialsPath: path, MaxClients: 256, MaxStateBytes: 256 << 20,
 		MaxDedupEntries: 800000, DedupRetention: time.Hour,
-		MaxWriters: 256, MaxReaders: 10, ReaderBuffer: 64}
+		MaxWriters: 256, MaxReaders: 10, ReaderBuffer: 64, MaxInFlight: 8}
 }
 
 type Server struct {
@@ -43,6 +44,8 @@ type Server struct {
 	cancel      context.CancelFunc
 	writers     chan struct{}
 	readers     chan struct{}
+	queries     chan struct{}
+	inflight    chan struct{}
 	mu          sync.Mutex
 	connections map[string]context.CancelFunc
 }
@@ -50,7 +53,7 @@ type Server struct {
 func New(config Config) (*Server, error) {
 	if config.CredentialsPath == "" || config.MaxClients < 1 || config.MaxStateBytes < 1 ||
 		config.MaxDedupEntries < 1 || config.DedupRetention < time.Hour ||
-		config.MaxWriters < 1 || config.MaxReaders < 1 || config.ReaderBuffer < 1 {
+		config.MaxWriters < 1 || config.MaxReaders < 1 || config.ReaderBuffer < 1 || config.MaxInFlight < 1 {
 		return nil, errors.New("invalid server configuration")
 	}
 	schema, err := compileSchema()
@@ -64,7 +67,9 @@ func New(config Config) (*Server, error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &Server{config: config, schema: schema, ctx: ctx, cancel: cancel,
 		state:   newState(hex.EncodeToString(epoch[:]), config.MaxClients, config.MaxStateBytes, config.MaxDedupEntries, config.DedupRetention),
-		writers: make(chan struct{}, config.MaxWriters), readers: make(chan struct{}, config.MaxReaders),
+		writers: make(chan struct{}, config.MaxWriters+1), readers: make(chan struct{}, config.MaxReaders),
+		queries:     make(chan struct{}, config.MaxReaders),
+		inflight:    make(chan struct{}, config.MaxInFlight),
 		connections: make(map[string]context.CancelFunc)}
 	if err := s.creds.load(config.CredentialsPath); err != nil {
 		cancel()
@@ -109,6 +114,12 @@ func (s *Server) Handler() http.Handler {
 }
 
 func (s *Server) ready(w http.ResponseWriter, _ *http.Request) {
+	select {
+	case <-s.ctx.Done():
+		http.Error(w, "not ready", http.StatusServiceUnavailable)
+		return
+	default:
+	}
 	s.creds.mu.RLock()
 	ok := len(s.creds.entries) > 0
 	s.creds.mu.RUnlock()
@@ -140,6 +151,11 @@ func (s *Server) ingest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer func() { <-s.writers }()
+	if len(s.writers) > s.config.MaxWriters && !s.state.connected(identity.id) {
+		w.Header().Set("Retry-After", "5")
+		http.Error(w, "busy", http.StatusServiceUnavailable)
+		return
+	}
 	conn, err := websocket.Accept(w, r, nil)
 	if err != nil {
 		return
@@ -174,8 +190,6 @@ func (s *Server) ingest(w http.ResponseWriter, r *http.Request) {
 		s.mu.Unlock()
 	}()
 	go s.watchCredential(ctx, cancel, identity)
-	tokens := 10.0
-	last := time.Now()
 	for {
 		kind, data, err := conn.Read(ctx)
 		if err != nil {
@@ -186,26 +200,27 @@ func (s *Server) ingest(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		now := time.Now()
-		tokens += now.Sub(last).Seconds() * 5
-		if tokens > 10 {
-			tokens = 10
-		}
-		last = now
-		if tokens < 1 {
+		if !s.state.allow(identity.id, now) {
 			s.sendError(ctx, conn, "rate_limited", 5)
 			return
 		}
-		tokens--
+		if !acquire(s.inflight) {
+			s.sendError(ctx, conn, "rate_limited", 5)
+			return
+		}
 		id, err := validateBatch(s.schema, data)
 		if err != nil {
+			<-s.inflight
 			conn.Close(websocket.StatusInvalidFramePayloadData, "invalid batch")
 			return
 		}
 		if !s.creds.valid(identity) {
+			<-s.inflight
 			conn.Close(websocket.StatusPolicyViolation, "revoked")
 			return
 		}
 		_, err = s.state.accept(identity.id, owner, strings.ToLower(id), data, now)
+		<-s.inflight
 		if errors.Is(err, errCapacity) {
 			s.sendError(ctx, conn, "rate_limited", 5)
 			return
@@ -268,11 +283,38 @@ func (s *Server) listClients(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
+	if !acquire(s.queries) {
+		http.Error(w, "busy", http.StatusServiceUnavailable)
+		return
+	}
+	defer func() { <-s.queries }()
 	clients, revision := s.state.snapshot()
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
-	if err := json.NewEncoder(w).Encode(map[string]any{"epoch": s.state.epoch, "revision": revision, "clients": clients}); err != nil {
-		log.Printf("write client snapshot: %v", err)
+	if err := http.NewResponseController(w).SetWriteDeadline(time.Now().Add(30 * time.Second)); err != nil {
+		http.Error(w, "write deadlines unavailable", http.StatusInternalServerError)
+		return
+	}
+	if _, err := fmt.Fprintf(w, `{"epoch":%q,"revision":%d,"clients":[`, s.state.epoch, revision); err != nil {
+		return
+	}
+	for i, client := range clients {
+		data, err := json.Marshal(client)
+		if err != nil {
+			log.Printf("encode client snapshot: %v", err)
+			return
+		}
+		if i > 0 {
+			if _, err := w.Write([]byte(",")); err != nil {
+				return
+			}
+		}
+		if _, err := w.Write(data); err != nil {
+			return
+		}
+	}
+	if _, err := w.Write([]byte("]}")); err != nil {
+		return
 	}
 }
 
@@ -287,7 +329,7 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer func() { <-s.readers }()
-	flusher, ok := w.(http.Flusher)
+	_, ok = w.(http.Flusher)
 	if !ok {
 		http.Error(w, "streaming unavailable", http.StatusInternalServerError)
 		return
@@ -311,12 +353,28 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 		}
 		return controller.Flush()
 	}
-	_ = flusher
-	if err := write("snapshot", map[string]any{"epoch": s.state.epoch, "revision": revision, "clients": clients}); err != nil {
+	if err := write("snapshot_begin", map[string]any{"epoch": s.state.epoch, "revision": revision}); err != nil {
 		return
 	}
-	t := time.NewTicker(10 * time.Second)
+	for _, client := range clients {
+		if !s.creds.valid(identity) {
+			return
+		}
+		select {
+		case <-sub.done:
+			return
+		default:
+		}
+		if err := write("snapshot_client", client); err != nil {
+			return
+		}
+	}
+	if err := write("snapshot_end", map[string]any{"epoch": s.state.epoch, "revision": revision}); err != nil {
+		return
+	}
+	t := time.NewTicker(time.Second)
 	defer t.Stop()
+	lastHeartbeat := time.Now()
 	for {
 		select {
 		case <-r.Context().Done():
@@ -336,8 +394,11 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 			if !s.creds.valid(identity) {
 				return
 			}
-			if err := write("heartbeat", map[string]any{"epoch": s.state.epoch}); err != nil {
-				return
+			if time.Since(lastHeartbeat) >= 10*time.Second {
+				if err := write("heartbeat", map[string]any{"epoch": s.state.epoch}); err != nil {
+					return
+				}
+				lastHeartbeat = time.Now()
 			}
 		}
 	}

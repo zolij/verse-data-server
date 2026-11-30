@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"syscall"
 	"time"
 
@@ -18,12 +19,38 @@ func main() {
 	if path == "" {
 		log.Fatal("CREDENTIALS_FILE is required")
 	}
-	app, err := server.New(server.DefaultConfig(path))
+	config := server.DefaultConfig(path)
+	limits := map[string]*int{
+		"MAX_CLIENTS":          &config.MaxClients,
+		"MAX_STATE_BYTES":      &config.MaxStateBytes,
+		"MAX_DEDUP_ENTRIES":    &config.MaxDedupEntries,
+		"MAX_WRITERS":          &config.MaxWriters,
+		"MAX_READERS":          &config.MaxReaders,
+		"READER_BUFFER":        &config.ReaderBuffer,
+		"MAX_INFLIGHT_BATCHES": &config.MaxInFlight,
+	}
+	for name, target := range limits {
+		if value := os.Getenv(name); value != "" {
+			n, err := strconv.Atoi(value)
+			if err != nil || n < 1 {
+				log.Fatalf("%s must be a positive integer", name)
+			}
+			*target = n
+		}
+	}
+	if value := os.Getenv("DEDUP_RETENTION"); value != "" {
+		duration, err := time.ParseDuration(value)
+		if err != nil || duration < time.Hour {
+			log.Fatal("DEDUP_RETENTION must be at least 1h")
+		}
+		config.DedupRetention = duration
+	}
+	app, err := server.New(config)
 	if err != nil {
 		log.Fatal(err)
 	}
 	defer app.Close()
-	httpServer := &http.Server{Addr: ":8080", Handler: app.Handler(), ReadHeaderTimeout: 10 * time.Second}
+	httpServer := &http.Server{Addr: ":8080", Handler: app.Handler(), ReadHeaderTimeout: 10 * time.Second, MaxHeaderBytes: 16 << 10}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
 	go func() {
