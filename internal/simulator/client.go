@@ -1,0 +1,292 @@
+package simulator
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"net/url"
+	"strconv"
+	"sync"
+	"time"
+
+	"github.com/coder/websocket"
+)
+
+type pendingBatch struct {
+	id   string
+	data []byte
+}
+
+type response struct {
+	data []byte
+	err  error
+}
+
+type retryError struct{ delay time.Duration }
+
+func (e retryError) Error() string { return fmt.Sprintf("receiver requested retry after %s", e.delay) }
+
+type permanentError struct{ reason string }
+
+func (e permanentError) Error() string { return e.reason }
+
+func validateEndpoint(raw string, allowInsecure bool) error {
+	u, err := url.Parse(raw)
+	if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" ||
+		u.Fragment != "" || u.Opaque != "" || (u.Scheme != "wss" && u.Scheme != "ws") {
+		return errors.New("endpoint must be a ws or wss URL without credentials, query, or fragment")
+	}
+	if u.Scheme == "ws" && !allowInsecure {
+		return errors.New("ws requires explicit -allow-insecure; use wss outside a trusted demo network")
+	}
+	return nil
+}
+
+// Run connects one simulated gateway per writer credential until cancelled.
+func Run(ctx context.Context, endpoint string, writers []Credential, interval time.Duration, allowInsecure bool) error {
+	if err := validateEndpoint(endpoint, allowInsecure); err != nil {
+		return err
+	}
+	if interval < time.Second || interval > 300*time.Second {
+		return errors.New("interval must be between 1s and 300s")
+	}
+	if len(writers) == 0 || len(writers) > 256 {
+		return errors.New("expected 1 to 256 writer credentials")
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	errorsOut := make(chan error, len(writers))
+	var wg sync.WaitGroup
+	for i, writer := range writers {
+		p, err := newPilot(i, time.Now())
+		if err != nil {
+			cancel()
+			wg.Wait()
+			return fmt.Errorf("create pilot: %w", err)
+		}
+		wg.Add(1)
+		go func(i int, credential Credential, p *pilot) {
+			defer wg.Done()
+			if err := wait(ctx, time.Duration(i)*interval/time.Duration(len(writers))); err != nil {
+				return
+			}
+			if err := runPilot(ctx, endpoint, credential, p, interval); err != nil {
+				errorsOut <- fmt.Errorf("%s: %w", credential.ID, err)
+			}
+		}(i, writer, p)
+	}
+	select {
+	case <-ctx.Done():
+		wg.Wait()
+		return nil
+	case err := <-errorsOut:
+		cancel()
+		wg.Wait()
+		return err
+	}
+}
+
+func wait(ctx context.Context, duration time.Duration) error {
+	timer := time.NewTimer(duration)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
+func runPilot(ctx context.Context, endpoint string, credential Credential, p *pilot, interval time.Duration) error {
+	var pending *pendingBatch
+	backoff := time.Second
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	for ctx.Err() == nil {
+		headers := http.Header{}
+		headers.Set("Authorization", "Bearer "+credential.Key)
+		dialCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		conn, resp, err := websocket.Dial(dialCtx, endpoint, &websocket.DialOptions{HTTPClient: client, HTTPHeader: headers})
+		cancel()
+		if err != nil {
+			delay := backoff
+			if resp != nil {
+				if resp.Body != nil {
+					resp.Body.Close()
+				}
+				if resp.StatusCode >= 300 && resp.StatusCode < 500 && resp.StatusCode != 408 && resp.StatusCode != 429 {
+					return permanentError{fmt.Sprintf("handshake rejected (HTTP %d)", resp.StatusCode)}
+				}
+				if resp.StatusCode == 429 {
+					if seconds, err := strconv.Atoi(resp.Header.Get("Retry-After")); err == nil && seconds >= 1 && seconds <= 86400 {
+						delay = time.Duration(seconds) * time.Second
+					}
+				}
+			}
+			if ctx.Err() != nil {
+				return nil
+			}
+			log.Printf("%s: connection unavailable; retrying", credential.ID)
+			if wait(ctx, delay) != nil {
+				return nil
+			}
+			backoff = min(backoff*2, 60*time.Second)
+			continue
+		}
+		log.Printf("%s: connected", credential.ID)
+		err = runConnection(ctx, conn, p, interval, &pending)
+		conn.CloseNow()
+		if ctx.Err() != nil {
+			return nil
+		}
+		var permanent permanentError
+		if errors.As(err, &permanent) {
+			return permanent
+		}
+		delay := backoff
+		var retry retryError
+		if errors.As(err, &retry) && retry.delay > delay {
+			delay = retry.delay
+		}
+		log.Printf("%s: disconnected (%v); retrying", credential.ID, err)
+		if wait(ctx, delay) != nil {
+			return nil
+		}
+		backoff = min(backoff*2, 60*time.Second)
+	}
+	return nil
+}
+
+func runConnection(ctx context.Context, conn *websocket.Conn, p *pilot, interval time.Duration, pending **pendingBatch) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	conn.SetReadLimit(16 << 10)
+	responses := make(chan response, 2)
+	go func() {
+		for {
+			kind, data, err := conn.Read(ctx)
+			if err == nil && kind != websocket.MessageText {
+				err = permanentError{"non-text receiver response"}
+			}
+			select {
+			case responses <- response{data: data, err: err}:
+			case <-ctx.Done():
+				return
+			}
+			if err != nil {
+				return
+			}
+		}
+	}()
+	go func() {
+		ticker := time.NewTicker(20 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				pingCtx, done := context.WithTimeout(ctx, 10*time.Second)
+				err := conn.Ping(pingCtx)
+				done()
+				if err != nil {
+					select {
+					case responses <- response{err: err}:
+					case <-ctx.Done():
+					}
+					return
+				}
+			}
+		}
+	}()
+	for ctx.Err() == nil {
+		if *pending == nil {
+			next, err := p.next(time.Now(), interval)
+			if err != nil {
+				return permanentError{fmt.Sprintf("generate batch: %v", err)}
+			}
+			data, err := json.Marshal(next)
+			if err != nil {
+				return permanentError{fmt.Sprintf("serialize batch: %v", err)}
+			}
+			*pending = &pendingBatch{id: next.BatchID, data: data}
+		}
+		sendCtx, done := context.WithTimeout(ctx, 30*time.Second)
+		err := conn.Write(sendCtx, websocket.MessageText, (*pending).data)
+		if err == nil {
+			select {
+			case <-sendCtx.Done():
+				err = sendCtx.Err()
+			case received := <-responses:
+				err = validateResponse(received, (*pending).id)
+			}
+		}
+		done()
+		if err != nil {
+			return err
+		}
+		*pending = nil
+		timer := time.NewTimer(interval)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
+		case received := <-responses:
+			timer.Stop()
+			if received.err != nil {
+				return classifyClose(received.err)
+			}
+			return permanentError{"unsolicited receiver response"}
+		}
+	}
+	return ctx.Err()
+}
+
+func classifyClose(err error) error {
+	switch websocket.CloseStatus(err) {
+	case websocket.StatusProtocolError, websocket.StatusUnsupportedData, websocket.StatusInvalidFramePayloadData,
+		websocket.StatusPolicyViolation, websocket.StatusMessageTooBig:
+		return permanentError{fmt.Sprintf("receiver closed with protocol/policy status %d", websocket.CloseStatus(err))}
+	default:
+		return err
+	}
+}
+
+func validateResponse(received response, expected string) error {
+	if received.err != nil {
+		return classifyClose(received.err)
+	}
+	decoder := json.NewDecoder(bytes.NewReader(received.data))
+	decoder.DisallowUnknownFields()
+	var message struct {
+		Type              string `json:"type"`
+		SchemaVersion     int    `json:"schema_version"`
+		BatchID           string `json:"batch_id"`
+		Code              string `json:"code"`
+		RetryAfterSeconds int    `json:"retry_after_seconds"`
+	}
+	if err := decoder.Decode(&message); err != nil {
+		return permanentError{"invalid receiver response"}
+	}
+	if err := decoder.Decode(new(any)); err != io.EOF {
+		return permanentError{"invalid receiver response"}
+	}
+	if message.SchemaVersion != 1 {
+		return permanentError{"unsupported receiver version"}
+	}
+	if message.Type == "telemetry.error" {
+		if message.Code == "rate_limited" && message.RetryAfterSeconds >= 1 && message.RetryAfterSeconds <= 86400 {
+			return retryError{time.Duration(message.RetryAfterSeconds) * time.Second}
+		}
+		return permanentError{"receiver rejected batch"}
+	}
+	if message.Type != "telemetry.ack" || message.BatchID != expected || message.Code != "" || message.RetryAfterSeconds != 0 {
+		return permanentError{"receiver acknowledged an unexpected batch"}
+	}
+	return nil
+}

@@ -2,3 +2,4 @@
 /coverage.out
 /secrets.json
 /.env
+*demo-credentials*.json

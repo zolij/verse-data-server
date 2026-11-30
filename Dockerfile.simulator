@@ -1,0 +1,11 @@
+FROM golang:1.27 AS build
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY . .
+RUN CGO_ENABLED=0 go build -trimpath -o /out/verse-data-simulator ./cmd/simulator
+
+FROM gcr.io/distroless/static-debian12:nonroot
+COPY --from=build /out/verse-data-simulator /verse-data-simulator
+USER nonroot:nonroot
+ENTRYPOINT ["/verse-data-simulator"]
