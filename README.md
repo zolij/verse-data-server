@@ -92,6 +92,9 @@ docker build -t verse-data-server:local .
 Patch Go and dependencies regularly: Go supports a shorter release window than
 an LTS runtime. No metrics or persistence service is required.
 
+For an isolated Kubernetes demo with ten synthetic gateway connections, see
+the [simulation guide](docs/DEMO.md).
+
 The opt-in synthetic concurrency check is `RUN_LOAD_TEST=1 go test -run
 TestLoad200 -v ./internal/server`. One development run with a 2-CPU, 2-GiB
 container used 200 writers, 10 SSE readers and 600 batches of 519 bytes over

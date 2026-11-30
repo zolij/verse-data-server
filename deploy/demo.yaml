@@ -1,0 +1,125 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: verse-data-demo-server
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: verse-data-demo-server
+  template:
+    metadata:
+      labels:
+        app: verse-data-demo-server
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: server
+          image: example.invalid/verse-data-server:demo
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8080
+          env:
+            - name: CREDENTIALS_FILE
+              value: /run/demo/credentials.json
+          volumeMounts:
+            - name: credentials
+              mountPath: /run/demo
+              readOnly: true
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: "2"
+              memory: 2Gi
+          livenessProbe:
+            httpGet:
+              path: /health/live
+              port: http
+          readinessProbe:
+            httpGet:
+              path: /health/ready
+              port: http
+      volumes:
+        - name: credentials
+          secret:
+            secretName: verse-data-demo-credentials
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: verse-data-demo
+spec:
+  type: ClusterIP
+  selector:
+    app: verse-data-demo-server
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: verse-data-demo-simulator
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: verse-data-demo-simulator
+  template:
+    metadata:
+      labels:
+        app: verse-data-demo-simulator
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: simulator
+          image: example.invalid/verse-data-simulator:demo
+          imagePullPolicy: IfNotPresent
+          args:
+            - run
+            - -credentials
+            - /run/demo/credentials.json
+            - -endpoint
+            - ws://verse-data-demo/v1/telemetry/stream
+            - -allow-insecure
+          volumeMounts:
+            - name: credentials
+              mountPath: /run/demo
+              readOnly: true
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: "1"
+              memory: 256Mi
+      volumes:
+        - name: credentials
+          secret:
+            secretName: verse-data-demo-credentials
