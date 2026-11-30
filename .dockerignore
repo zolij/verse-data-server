@@ -1,0 +1,5 @@
+.git
+secrets.json
+.env
+bin
+coverage.out
