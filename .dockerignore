@@ -1,5 +1,7 @@
 .git
 secrets.json
 .env
+.env.*
+*demo-credentials*.json
 bin
 coverage.out
