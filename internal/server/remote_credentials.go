@@ -23,6 +23,7 @@ var errRemoteBusy = errors.New("introspection capacity exhausted")
 type remoteRecord struct {
 	checking    chan struct{}
 	refs        int
+	active      int
 	id          string
 	generation  uint64
 	valid       bool
@@ -61,7 +62,8 @@ func (c *remoteCredentials) acquireRecord(hash [32]byte) (*remoteRecord, error) 
 	defer c.mu.Unlock()
 	now := c.now()
 	for key, record := range c.records {
-		if record.refs == 0 && (!record.valid || !now.Before(record.releasedAt.Add(remoteIdle))) {
+		if record.refs == 0 && (!record.valid || record.releasedAt.IsZero() ||
+			!now.Before(record.releasedAt.Add(remoteIdle))) {
 			delete(c.records, key)
 		}
 	}
@@ -83,11 +85,39 @@ func (c *remoteCredentials) release(lease remoteLease) {
 	record := lease.record
 	record.refs--
 	if record.refs == 0 {
-		record.releasedAt = c.now()
-		if !record.valid {
+		if !record.valid || record.releasedAt.IsZero() || !c.now().Before(record.releasedAt.Add(remoteIdle)) {
 			delete(c.records, lease.hash)
 		}
 	}
+}
+
+// start only updates local state; holding the lock fences revocation from takeover.
+func (c *remoteCredentials) connect(lease remoteLease, start func() error) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	record := lease.record
+	if !c.validLocked(record, c.now()) || record.id != lease.id || record.generation != lease.generation {
+		return errIntrospectionInvalid
+	}
+	if err := start(); err != nil {
+		return err
+	}
+	record.active++
+	return nil
+}
+
+func (c *remoteCredentials) disconnect(lease remoteLease) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	record := lease.record
+	record.active--
+	if record.active == 0 {
+		record.releasedAt = c.now()
+	}
+}
+
+func (c *remoteCredentials) cacheEligible(record *remoteRecord, now time.Time) bool {
+	return record.active > 0 || (!record.releasedAt.IsZero() && now.Before(record.releasedAt.Add(remoteIdle)))
 }
 
 func (c *remoteCredentials) invalidate(record *remoteRecord) {
@@ -166,7 +196,7 @@ func (c *remoteCredentials) check(ctx context.Context, token string, record *rem
 		c.mu.Lock()
 		defer c.mu.Unlock()
 		now = c.now()
-		if c.validLocked(record, now) {
+		if c.validLocked(record, now) && c.cacheEligible(record, now) {
 			record.lastAttempt = now
 			if record.failedAt.IsZero() {
 				record.failedAt = now
@@ -187,12 +217,15 @@ func (c *remoteCredentials) check(ctx context.Context, token string, record *rem
 	c.validLocked(record, now)
 	record.lastAttempt = now
 	if err != nil {
-		if errors.Is(err, errIntrospectionUnavailable) && record.valid {
-			if record.failedAt.IsZero() {
-				record.failedAt = now
-				log.Printf("introspection unavailable; using grace period: %v", err)
+		if errors.Is(err, errIntrospectionUnavailable) {
+			if record.valid && c.cacheEligible(record, now) {
+				if record.failedAt.IsZero() {
+					record.failedAt = now
+					log.Printf("introspection unavailable; using grace period: %v", err)
+				}
+				return nil
 			}
-			return nil
+			return err
 		}
 		c.invalidate(record)
 		return err

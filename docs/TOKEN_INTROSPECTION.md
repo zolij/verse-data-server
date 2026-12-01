@@ -49,7 +49,8 @@ failure, previously verified credentials may continue for up to 30 minutes,
 with retries; reconnecting or repeated failures must not restart that window.
 The server retains reconnect eligibility while connected and for up to
 30 minutes after disconnect, subject to bounded in-memory capacity. An
-explicitly rejected token cannot use grace. A server restart clears the cache.
+unsuccessful connection attempt does not extend this interval. An explicitly
+rejected token cannot use grace. A server restart clears the cache.
 Revocation can therefore take roughly 60 minutes normally, or 90 minutes plus
 request timeout during an outage. Deployments must decide whether this delay is
 acceptable and protect the server-to-issuer connection and client secret.

@@ -8,10 +8,13 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/coder/websocket"
 )
 
 const remoteKey = "remote-test-key-01234567890123456789"
@@ -89,6 +92,10 @@ func TestRemoteCredentialOutageAndRevocation(t *testing.T) {
 		t.Fatalf("initial authorization: %v, %v", first.id, err)
 	}
 	defer cache.release(first)
+	if err := cache.connect(first, func() error { return nil }); err != nil {
+		t.Fatalf("could not attach initial connection: %v", err)
+	}
+	defer cache.disconnect(first)
 	status.Store(1)
 	now = now.Add(remoteRecheck)
 	if err := cache.check(ctx, remoteKey, first.record, true); err != nil || !cache.valid(first) {
@@ -136,14 +143,67 @@ func TestRemoteCredentialIdleExpiryAndCapacity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err := cache.connect(lease, func() error { return nil }); err != nil {
+		t.Fatalf("could not attach connection: %v", err)
+	}
 	if _, err := cache.authorize(context.Background(), remoteKey+"different"); !errors.Is(err, errRemoteBusy) {
 		t.Fatalf("capacity not enforced: %v", err)
 	}
+	cache.disconnect(lease)
 	cache.release(lease)
 	now = now.Add(remoteIdle)
 	status.Store(1)
 	if _, err := cache.authorize(context.Background(), remoteKey); !errors.Is(err, errIntrospectionUnavailable) {
 		t.Fatalf("expired idle cache accepted: %v", err)
+	}
+}
+
+func TestRemoteCredentialFailedHandshakeDoesNotExtendCache(t *testing.T) {
+	var status atomic.Int32
+	cache := newRemoteCredentials(testIntrospector(t, &status), 2, 1)
+	now := time.Now()
+	cache.now = func() time.Time { return now }
+	ctx := context.Background()
+
+	first, err := cache.authorize(ctx, remoteKey)
+	if err != nil {
+		t.Fatalf("initial connection: %v", err)
+	}
+	if err := cache.connect(first, func() error { return nil }); err != nil {
+		t.Fatalf("attach initial connection: %v", err)
+	}
+	cache.disconnect(first)
+	cache.release(first)
+	now = now.Add(20 * time.Minute)
+	handshake, err := cache.authorize(ctx, remoteKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cache.release(handshake)
+	now = now.Add(10 * time.Minute)
+	status.Store(1)
+	if _, err := cache.authorize(ctx, remoteKey); !errors.Is(err, errIntrospectionUnavailable) {
+		t.Fatalf("failed handshake extended disconnected cache: %v", err)
+	}
+}
+
+func TestRemoteCredentialUnconnectedAuthorizationCannotUseGrace(t *testing.T) {
+	var status atomic.Int32
+	cache := newRemoteCredentials(testIntrospector(t, &status), 2, 1)
+	lease, err := cache.authorize(context.Background(), remoteKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	status.Store(1)
+	if _, err := cache.authorize(context.Background(), remoteKey); !errors.Is(err, errIntrospectionUnavailable) {
+		t.Fatalf("unconnected token was allowed during outage: %v", err)
+	}
+	if !cache.valid(lease) {
+		t.Fatal("canceled handshake invalidated the verified pending connection")
+	}
+	cache.release(lease)
+	if _, err := cache.authorize(context.Background(), remoteKey); !errors.Is(err, errIntrospectionUnavailable) {
+		t.Fatalf("unconnected token remained cached: %v", err)
 	}
 }
 
@@ -236,6 +296,58 @@ func TestRemoteConfigurationAndReservedIDs(t *testing.T) {
 	config.IntrospectionAudience = "telemetry"
 	if _, err := New(config); err == nil {
 		t.Fatal("reserved file ID accepted with introspection enabled")
+	}
+}
+
+func TestFailedConnectionsDoNotCreateOfflineCache(t *testing.T) {
+	var status atomic.Int32
+	checker := testIntrospector(t, &status)
+	path := filepath.Join(t.TempDir(), "credentials.json")
+	content := fmt.Sprintf(`{"credentials":[{"id":"reader","role":"reader","key":%q},{"id":"local","role":"writer","key":%q}]}`, readerKey, writerKey)
+	if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+		t.Fatal(err)
+	}
+	config := DefaultConfig(path)
+	config.MaxClients = 1
+	config.IntrospectionURL = checker.config.URL
+	config.IntrospectionClientID = checker.config.ClientID
+	config.IntrospectionClientSecret = checker.config.ClientSecret
+	config.IntrospectionAudience = checker.config.Audience
+	config.introspectionHTTPClient = checker.client
+	s, err := New(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := httptest.NewServer(s.Handler())
+	t.Cleanup(func() { s.Close(); app.Close() })
+	local := dial(t, app.URL, writerKey)
+	exchange(t, local, batch)
+
+	req, _ := http.NewRequest(http.MethodGet, app.URL+"/v1/telemetry/stream", nil)
+	req.Header.Set("Authorization", "Bearer "+remoteKey)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode == http.StatusSwitchingProtocols {
+		t.Fatal("invalid handshake unexpectedly succeeded")
+	}
+	rejected := dial(t, app.URL, remoteKey)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if _, _, err := rejected.Read(ctx); websocket.CloseStatus(err) != websocket.StatusTryAgainLater {
+		t.Fatalf("capacity rejection: %v", err)
+	}
+	status.Store(1)
+	header := http.Header{"Authorization": {"Bearer " + remoteKey}}
+	conn, resp, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(app.URL, "http")+"/v1/telemetry/stream",
+		&websocket.DialOptions{HTTPHeader: header})
+	if conn != nil {
+		conn.CloseNow()
+	}
+	if err == nil || resp == nil || resp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("failed handshake enabled offline authentication: %v", err)
 	}
 }
 

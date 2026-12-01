@@ -165,6 +165,7 @@ func (s *Server) ingest(w http.ResponseWriter, r *http.Request) {
 	identity, ok := s.creds.authorize(header, "writer")
 	var lease remoteLease
 	var remote bool
+	var connectedRemote bool
 	var token string
 	if !ok {
 		_, isReader := s.creds.authorize(header, "reader")
@@ -194,7 +195,12 @@ func (s *Server) ingest(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		remote = true
-		defer s.remote.release(lease)
+		defer func() {
+			if connectedRemote {
+				s.remote.disconnect(lease)
+			}
+			s.remote.release(lease)
+		}()
 		identity = credentialEntry{id: lease.id, role: "writer", hash: lease.hash}
 	}
 	if !acquire(s.writers) {
@@ -222,11 +228,26 @@ func (s *Server) ingest(w http.ResponseWriter, r *http.Request) {
 		conn.Close(websocket.StatusPolicyViolation, "revoked")
 		return
 	}
-	owner, err := s.state.connect(identity.id)
+	var owner uint64
+	if remote {
+		err = s.remote.connect(lease, func() error {
+			owner, err = s.state.connect(identity.id)
+			return err
+		})
+	} else {
+		owner, err = s.state.connect(identity.id)
+	}
 	if err != nil {
 		s.mu.Unlock()
+		if errors.Is(err, errIntrospectionInvalid) {
+			conn.Close(websocket.StatusPolicyViolation, "revoked")
+			return
+		}
 		conn.Close(websocket.StatusTryAgainLater, "capacity")
 		return
+	}
+	if remote {
+		connectedRemote = true
 	}
 	if previous := s.connections[identity.id]; previous != nil {
 		previous()
