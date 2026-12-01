@@ -45,6 +45,7 @@ func run(args []string) error {
 		path := flags.String("credentials", "", "demo credentials file")
 		endpoint := flags.String("endpoint", "", "receiver WebSocket URL")
 		interval := flags.Duration("interval", 5*time.Second, "batch interval (1s-300s)")
+		presenceCycle := flags.Duration("presence-cycle", 120*time.Second, "recurring member departure cycle (0 disables; at least 12 batch intervals)")
 		insecure := flags.Bool("allow-insecure", false, "allow ws on an isolated demo network")
 		if err := flags.Parse(args[1:]); err != nil {
 			return err
@@ -58,7 +59,7 @@ func run(args []string) error {
 		}
 		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 		defer stop()
-		return simulator.Run(ctx, *endpoint, writers, *interval, *insecure)
+		return simulator.Run(ctx, *endpoint, writers, *interval, *presenceCycle, *insecure)
 	default:
 		return fmt.Errorf("unknown command %q; expected init or run", args[0])
 	}

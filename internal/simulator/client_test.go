@@ -38,9 +38,30 @@ func TestAuthorizationFailureIsNotRetried(t *testing.T) {
 	defer cancel()
 	err := Run(ctx, "ws"+strings.TrimPrefix(httpServer.URL, "http"), []Credential{
 		{ID: "demo", Role: "writer", Key: strings.Repeat("x", 32)},
-	}, time.Second, true)
+	}, time.Second, 0, true)
 	if err == nil || !strings.Contains(err.Error(), "HTTP 401") {
 		t.Fatalf("expected 401 error, got %v", err)
+	}
+}
+
+func TestPresenceWindows(t *testing.T) {
+	start := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		index, second, until int
+		online               bool
+	}{
+		{0, 0, 66, true}, {0, 66, 96, false}, {0, 96, 186, true},
+		{1, 84, 108, false}, {4, 48, 102, false}, {9, 60, 90, false},
+		{0, 186, 216, false}, {2, 85, 0, true},
+	} {
+		online, until := presenceWindow(tc.index, start, start.Add(time.Duration(tc.second)*time.Second), 120*time.Second)
+		if online != tc.online || (tc.until == 0 && !until.IsZero()) ||
+			(tc.until != 0 && !until.Equal(start.Add(time.Duration(tc.until)*time.Second))) {
+			t.Errorf("index %d at %ds: online=%t until=%v", tc.index, tc.second, online, until)
+		}
+	}
+	if online, until := presenceWindow(0, start, start.Add(time.Hour), 0); !online || !until.IsZero() {
+		t.Fatal("disabled presence cycle scheduled a departure")
 	}
 }
 

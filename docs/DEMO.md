@@ -26,6 +26,17 @@ units and values are illustrative, not measurements of those ships in the game.
 A spawn event appears in the first batch. Session/writer identifiers and all
 telemetry values are synthetic; only the vessel model identities are real.
 
+Members periodically leave and rejoin through actual WebSocket disconnections.
+The default `-presence-cycle 120s` repeats these departures relative to simulator
+startup: the Blackwake gunner is absent from 48s to 102s, the on-foot member from
+60s to 90s, Stella Maris from 66s to 96s, and the Blackwake pilot from 84s to 108s.
+This changes Blackwake's reporting crew from two to one to zero and back, while
+six other members remain connected. Ship names, sessions and batch sequence
+numbers survive planned departures, and unacknowledged batches are replayed.
+Initial joins are staggered across one batch interval. Use `-presence-cycle 0`
+for a fixed fleet or a cycle of at least twelve batch intervals for a faster demo.
+Disconnected writers remain in the receiver's snapshot with their last telemetry.
+
 ## Safety and prerequisites
 
 - Use a **dedicated demo namespace** and a trusted cluster. The manifest has

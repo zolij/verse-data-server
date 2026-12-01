@@ -78,7 +78,7 @@ func TestTenSimulatedClientsAgainstServer(t *testing.T) {
 	finished := make(chan struct{})
 	var runErr error
 	go func() {
-		runErr = Run(ctx, "ws"+strings.TrimPrefix(endpoint.URL, "http")+"/v1/telemetry/stream", writers, time.Second, true)
+		runErr = Run(ctx, "ws"+strings.TrimPrefix(endpoint.URL, "http")+"/v1/telemetry/stream", writers, time.Second, 0, true)
 		close(finished)
 	}()
 	defer func() {
@@ -192,7 +192,7 @@ func TestReplayAfterLostAcknowledgement(t *testing.T) {
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		done <- Run(ctx, "ws"+strings.TrimPrefix(endpoint.URL, "http")+"/", []Credential{{ID: "demo", Role: "writer", Key: strings.Repeat("x", 32)}}, time.Second, true)
+		done <- Run(ctx, "ws"+strings.TrimPrefix(endpoint.URL, "http")+"/", []Credential{{ID: "demo", Role: "writer", Key: strings.Repeat("x", 32)}}, time.Second, 0, true)
 	}()
 	select {
 	case a := <-first:
