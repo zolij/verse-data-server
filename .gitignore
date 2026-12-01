@@ -4,3 +4,4 @@
 /.env
 /.env.*
 *demo-credentials*.json
+/overlays/local/

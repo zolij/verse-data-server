@@ -136,9 +136,9 @@ The simulator image is not published by this workflow.
 
 The workflow authenticates with `GITHUB_TOKEN` and requires permission to write
 packages. GHCR packages may initially be private; configure package visibility
-or registry credentials for consumers as needed. For Kubernetes, replace the
-manifest's placeholder image tag with a published tag and configure an
-`imagePullSecret` if the cluster cannot pull the package anonymously.
+or registry credentials for consumers as needed. For Kubernetes, select a
+published image tag and configure an `imagePullSecret` if the cluster cannot
+pull the package anonymously.
 
 ## API
 
@@ -172,15 +172,40 @@ cannot set the bearer header).
 
 ## Kubernetes
 
-Adapt [deploy/kubernetes.yaml](deploy/kubernetes.yaml): supply a real image,
-Ingress class, hostname and TLS Secret. Create the credential Secret from a
-local private file, for example:
+The [base manifest](deploy/kubernetes.yaml) uses placeholders. To deploy with
+local, environment-specific values without committing them, copy the example
+Kustomize overlay and edit the copy:
+
+```sh
+cp -R overlays/local.example overlays/local
+```
+
+In `overlays/local/kustomization.yaml`, set the image name and a
+published tag, Ingress class, TLS Secret name, and hostname in **both** the TLS
+and rule patches. The `local` directory is ignored by Git; the tracked example
+contains only placeholders. Review the rendered resources and the current
+kubectl context before applying:
+
+```sh
+kubectl config current-context
+kubectl kustomize overlays/local
+```
+
+Create the credential Secret from a local private file, and provision a TLS
+Secret with a certificate for the configured hostname in the same namespace.
+For example, with the TLS Secret name from the example overlay:
 
 ```sh
 kubectl create secret generic verse-data-server-credentials \
   --from-file=credentials.json=/secure/path/credentials.json
-kubectl apply -f deploy/kubernetes.yaml
+kubectl create secret tls verse-data-server-tls \
+  --cert=/secure/path/tls.crt --key=/secure/path/tls.key
+kubectl apply -k overlays/local
 ```
+
+These commands use the current context's namespace; select the intended
+namespace consistently for Secrets and deployment. Use the existing Secrets
+instead of creating them again if they are already provisioned.
 
 For online writers, add the following environment entries to the Deployment
 and provision the referenced Secret securely. The audience and client

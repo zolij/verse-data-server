@@ -1,0 +1,29 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../deploy
+
+images:
+  - name: ghcr.io/zolij/verse-data-server
+    newName: ghcr.io/zolij/verse-data-server
+    newTag: replace-me
+
+patches:
+  - target:
+      group: networking.k8s.io
+      version: v1
+      kind: Ingress
+      name: verse-data-server
+    patch: |-
+      - op: replace
+        path: /spec/ingressClassName
+        value: replace-me
+      - op: replace
+        path: /spec/tls/0/hosts/0
+        value: host.example.invalid
+      - op: replace
+        path: /spec/tls/0/secretName
+        value: verse-data-server-tls
+      - op: replace
+        path: /spec/rules/0/host
+        value: host.example.invalid
