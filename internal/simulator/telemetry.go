@@ -138,14 +138,14 @@ func (p *pilot) next(end time.Time, interval time.Duration) (batch, error) {
 		}
 		snapshot("actor.state.crew_role", role)
 		vessels := [...]struct{ name, className string }{
-			{"Avenger Titan", "AEGS_Avenger_Titan"},
-			{"Cutlass Black", "DRAK_Cutlass_Black"},
-			{"Corsair", "DRAK_Corsair"},
-			{"Prospector", "MISC_Prospector"},
-			{"Gladius", "AEGS_Gladius"},
-			{"Carrack", "ANVL_Carrack"},
-			{"C2 Hercules", "CRUS_Starlifter_C2"},
-			{"Freelancer", "MISC_Freelancer"},
+			{"Stella Maris", "AEGS_Avenger_Titan"},
+			{"Blackwake", "DRAK_Cutlass_Black"},
+			{"Eventide", "DRAK_Corsair"},
+			{"Auric Dawn", "MISC_Prospector"},
+			{"Peregrine", "AEGS_Gladius"},
+			{"Far Horizon", "ANVL_Carrack"},
+			{"Atlas", "CRUS_Starlifter_C2"},
+			{"Wayfarer", "MISC_Freelancer"},
 		}
 		ordinal := shipIndex - shipIndex/5
 		vessel := vessels[ordinal%len(vessels)]

@@ -11,8 +11,11 @@ the same demo shard (game server), representing one fleet operation.
 One is on foot; the others go through staggered parked, takeoff,
 cruise and landing phases. The eight vessels use real Star Citizen model names
 and game class identifiers: Avenger Titan, Cutlass Black, Corsair, Prospector,
-Gladius, Carrack, C2 Hercules and Freelancer. Larger fleets repeat this lineup,
-with a pilot and gunner reporting the same Cutlass Black. Speed and heart rate change continuously, fuel
+Gladius, Carrack, C2 Hercules and Freelancer. Their individual names are
+Stella Maris, Blackwake, Eventide, Auric Dawn, Peregrine, Far Horizon, Atlas and
+Wayfarer; `vehicle.state.name` is separate from the model class.
+Larger fleets repeat this lineup with numbered names. A pilot and gunner report
+the same Cutlass Black, Blackwake. Speed and heart rate change continuously, fuel
 decreases gradually, and shields and vessel hull health vary. Hull health uses
 an illustrative 0–1 demo scale with distinct nominal, damaged and critical
 vessels; it is separate from actor health and absent for on-foot pilots.

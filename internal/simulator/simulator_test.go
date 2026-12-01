@@ -275,8 +275,9 @@ func TestVesselHullTelemetry(t *testing.T) {
 			t.Fatalf("expected a real game vessel class, got %q", model)
 		}
 		vesselName, ok := first.Snapshot["vehicle.state.name"].Value.(string)
-		if !ok || vesselName == "" || strings.HasPrefix(vesselName, "Synthetic") {
-			t.Fatalf("expected a real vessel model name, got %q", vesselName)
+		modelName := strings.ReplaceAll(strings.SplitN(model, "_", 2)[1], "_", " ")
+		if !ok || vesselName == "" || vesselName == modelName || strings.HasPrefix(vesselName, "Synthetic") {
+			t.Fatalf("expected an individual vessel name, not the model, got %q", vesselName)
 		}
 		if later.Snapshot["vehicle.state.name"].Value != vesselName || later.Snapshot["vehicle.state.class_name"].Value != model {
 			t.Fatal("vessel identity changed between batches")
