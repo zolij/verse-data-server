@@ -180,6 +180,9 @@ Kustomize overlay and edit the copy:
 cp -R overlays/local.example overlays/local
 ```
 
+The Deployment runs as UID and GID 65532, matching the distroless image's
+nonroot user and allowing Kubernetes to verify `runAsNonRoot`.
+
 In `overlays/local/kustomization.yaml`, set the image name and a
 published tag, Ingress class, TLS Secret name, and hostname in **both** the TLS
 and rule patches. To target a namespace, uncomment and edit the `namespace`
