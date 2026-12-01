@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -10,6 +11,7 @@ import (
 	"net/url"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 type introspectionConfig struct {
@@ -28,6 +30,7 @@ type introspectionResult struct {
 
 var errIntrospectionUnavailable = errors.New("introspection unavailable")
 var errIntrospectionInvalid = errors.New("introspection rejected credential")
+var errIntrospectionProtocol = errors.New("introspection protocol or client authentication failed")
 
 func newIntrospector(config introspectionConfig, client *http.Client) (*introspector, error) {
 	u, err := url.Parse(config.URL)
@@ -74,14 +77,22 @@ func (i *introspector) check(ctx context.Context, token string) (introspectionRe
 		return introspectionResult{}, fmt.Errorf("%w: HTTP %d", errIntrospectionUnavailable, resp.StatusCode)
 	}
 	if resp.StatusCode != http.StatusOK {
-		return introspectionResult{}, fmt.Errorf("%w: HTTP %d", errIntrospectionInvalid, resp.StatusCode)
+		return introspectionResult{}, fmt.Errorf("%w: HTTP %d", errIntrospectionProtocol, resp.StatusCode)
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 16385))
 	if err != nil {
 		return introspectionResult{}, fmt.Errorf("%w: response read failed", errIntrospectionUnavailable)
 	}
 	if len(body) > 16384 {
-		return introspectionResult{}, fmt.Errorf("%w: response too large", errIntrospectionInvalid)
+		return introspectionResult{}, fmt.Errorf("%w: response too large", errIntrospectionProtocol)
+	}
+	if !utf8.Valid(body) {
+		return introspectionResult{}, errIntrospectionProtocol
+	}
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	decoder.UseNumber()
+	if _, err := readValue(decoder, 0); err != nil {
+		return introspectionResult{}, errIntrospectionProtocol
 	}
 	var response struct {
 		Active  *bool           `json:"active"`
@@ -90,7 +101,10 @@ func (i *introspector) check(ctx context.Context, token string) (introspectionRe
 		Aud     json.RawMessage `json:"aud"`
 		Exp     *int64          `json:"exp"`
 	}
-	if err := json.Unmarshal(body, &response); err != nil || response.Active == nil || !*response.Active {
+	if err := json.Unmarshal(body, &response); err != nil || response.Active == nil {
+		return introspectionResult{}, errIntrospectionProtocol
+	}
+	if !*response.Active {
 		return introspectionResult{}, errIntrospectionInvalid
 	}
 	var audience string
@@ -98,7 +112,7 @@ func (i *introspector) check(ctx context.Context, token string) (introspectionRe
 	if err := json.Unmarshal(response.Aud, &audience); err == nil {
 		audiences = []string{audience}
 	} else if err := json.Unmarshal(response.Aud, &audiences); err != nil {
-		return introspectionResult{}, errIntrospectionInvalid
+		return introspectionResult{}, errIntrospectionProtocol
 	}
 	allowedAudience := false
 	for _, audience := range audiences {

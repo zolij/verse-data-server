@@ -165,6 +165,27 @@ kubectl create secret generic verse-data-server-credentials \
 kubectl apply -f deploy/kubernetes.yaml
 ```
 
+For online writers, add the following environment entries to the Deployment
+and provision the referenced Secret securely. The audience and client
+credentials must match the issuer's configuration; trust its HTTPS certificate.
+
+```yaml
+- name: WRITER_INTROSPECTION_URL
+  value: https://issuer.example.org/oauth2/introspect
+- name: WRITER_INTROSPECTION_AUDIENCE
+  value: https://telemetry.example.org
+- name: WRITER_INTROSPECTION_CLIENT_ID
+  valueFrom:
+    secretKeyRef:
+      name: verse-data-introspection
+      key: client-id
+- name: WRITER_INTROSPECTION_CLIENT_SECRET
+  valueFrom:
+    secretKeyRef:
+      name: verse-data-introspection
+      key: client-secret
+```
+
 The ingress controller must forward `Authorization` and WebSocket Upgrade,
 support idle connections longer than the gateway's 20-second ping interval and
 10-second pong timeout (at least 60 seconds, preferably 90 or more), and avoid

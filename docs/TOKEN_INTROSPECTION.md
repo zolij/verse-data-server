@@ -41,6 +41,8 @@ failures, timeouts, HTTP 429 and 5xx are eligible for the outage grace period;
 temporary exhaustion of the local introspection request limit is also eligible;
 an explicit `active:false`, a missing permission or an expired token invalidates
 the credential immediately. Grace does not make an unverified token valid.
+Introspection client-authentication or protocol errors fail closed and produce
+HTTP 503 for new gateway connections; explicit token rejection produces 401.
 
 Active connections are rechecked every 60 minutes. After the first transient
 failure, previously verified credentials may continue for up to 30 minutes,
@@ -51,3 +53,13 @@ explicitly rejected token cannot use grace. A server restart clears the cache.
 Revocation can therefore take roughly 60 minutes normally, or 90 minutes plus
 request timeout during an outage. Deployments must decide whether this delay is
 acceptable and protect the server-to-issuer connection and client secret.
+
+## Testing another issuer
+
+The opt-in `TestExternalIntrospection` Go test exercises a disposable issuer
+using `TEST_EXTERNAL_INTROSPECTION=1`, `TEST_INTROSPECTION_URL`,
+`TEST_INTROSPECTION_CLIENT_ID`, `TEST_INTROSPECTION_CLIENT_SECRET`,
+`TEST_INTROSPECTION_AUDIENCE`, `TEST_INTROSPECTION_TOKEN`, and
+`TEST_INTROSPECTION_SUBJECT`. Set `TEST_INTROSPECTION_EXPECT=inactive` to
+check rejection of a revoked test token. Never use production credentials.
+For a private test CA, configure `SSL_CERT_FILE` for the Go test process.

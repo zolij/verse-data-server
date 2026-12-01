@@ -42,8 +42,10 @@ func TestIntrospectionContract(t *testing.T) {
 		{"wrong audience", `{"active":true,"sub":"pilot","scope":"telemetry:write","aud":"other"}`, 200, errIntrospectionInvalid},
 		{"wrong scope", `{"active":true,"sub":"pilot","scope":"read","aud":"telemetry"}`, 200, errIntrospectionInvalid},
 		{"invalid subject", `{"active":true,"sub":"remote:pilot","scope":"telemetry:write","aud":"telemetry"}`, 200, errIntrospectionInvalid},
+		{"duplicate active", `{"active":false,"active":true,"sub":"pilot","scope":"telemetry:write","aud":"telemetry"}`, 200, errIntrospectionProtocol},
 		{"expired", fmt.Sprintf(`{"active":true,"sub":"pilot","scope":"telemetry:write","aud":"telemetry","exp":%d}`, time.Now().Add(-time.Hour).Unix()), 200, errIntrospectionInvalid},
-		{"invalid client", `{}`, 401, errIntrospectionInvalid},
+		{"invalid client", `{}`, 401, errIntrospectionProtocol},
+		{"malformed response", `{`, 200, errIntrospectionProtocol},
 		{"unavailable", `{}`, 503, errIntrospectionUnavailable},
 	}
 	for _, tt := range tests {

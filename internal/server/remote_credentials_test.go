@@ -26,6 +26,8 @@ func testIntrospector(t *testing.T, status *atomic.Int32) *introspector {
 			fmt.Fprint(w, `{"active":false}`)
 		case 3:
 			fmt.Fprint(w, `{"active":true,"sub":"other","scope":"telemetry:write","aud":"telemetry"}`)
+		case 4:
+			w.WriteHeader(http.StatusUnauthorized)
 		default:
 			fmt.Fprint(w, `{"active":true,"sub":"123","scope":"telemetry:write","aud":"telemetry"}`)
 		}
@@ -145,6 +147,30 @@ func TestRemoteCredentialIdleExpiryAndCapacity(t *testing.T) {
 	}
 }
 
+func TestRemoteCredentialRevalidationInterval(t *testing.T) {
+	var status atomic.Int32
+	cache := newRemoteCredentials(testIntrospector(t, &status), 2, 1)
+	now := time.Now()
+	cache.now = func() time.Time { return now }
+	lease, err := cache.authorize(context.Background(), remoteKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cache.release(lease)
+	status.Store(2)
+	now = now.Add(remoteRecheck - time.Second)
+	if err := cache.check(context.Background(), remoteKey, lease.record, true); err != nil || !cache.valid(lease) {
+		t.Fatalf("revalidated too early: %v", err)
+	}
+	now = now.Add(time.Second)
+	if err := cache.check(context.Background(), remoteKey, lease.record, true); !errors.Is(err, errIntrospectionInvalid) {
+		t.Fatalf("did not revalidate at the deadline: %v", err)
+	}
+	if cache.valid(lease) {
+		t.Fatal("revocation was not applied at the deadline")
+	}
+}
+
 func TestRemoteCredentialExpiryAndCanceledCheck(t *testing.T) {
 	var status atomic.Int32
 	cache := newRemoteCredentials(testIntrospector(t, &status), 2, 1)
@@ -169,6 +195,23 @@ func TestRemoteCredentialExpiryAndCanceledCheck(t *testing.T) {
 	now = now.Add(time.Second)
 	if cache.valid(lease) {
 		t.Fatal("expired credential is still valid")
+	}
+}
+
+func TestRemoteClientAuthenticationErrorDoesNotUseGrace(t *testing.T) {
+	var status atomic.Int32
+	cache := newRemoteCredentials(testIntrospector(t, &status), 2, 1)
+	lease, err := cache.authorize(context.Background(), remoteKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cache.release(lease)
+	status.Store(4)
+	if err := cache.check(context.Background(), remoteKey, lease.record, false); !errors.Is(err, errIntrospectionProtocol) {
+		t.Fatalf("client authentication error: %v", err)
+	}
+	if cache.valid(lease) {
+		t.Fatal("client authentication error incorrectly used grace")
 	}
 }
 
@@ -238,6 +281,17 @@ func TestMixedWriterAuthentication(t *testing.T) {
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("reader got writer access: %d", resp.StatusCode)
+	}
+	status.Store(4)
+	req, _ = http.NewRequest(http.MethodGet, app.URL+"/v1/telemetry/stream", nil)
+	req.Header.Set("Authorization", "Bearer "+remoteKey+"-other")
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("provider client-authentication error: %d", resp.StatusCode)
 	}
 	status.Store(2)
 	s.remote.mu.Lock()
