@@ -63,8 +63,9 @@ func Run(ctx context.Context, endpoint string, writers []Credential, interval ti
 	defer cancel()
 	errorsOut := make(chan error, len(writers))
 	var wg sync.WaitGroup
+	start := time.Now()
 	for i, writer := range writers {
-		p, err := newPilot(i, time.Now())
+		p, err := newPilot(i, start)
 		if err != nil {
 			cancel()
 			wg.Wait()

@@ -261,7 +261,7 @@ func TestVesselHullTelemetry(t *testing.T) {
 		}
 		path := "vehicle.state.health"
 		value, exists := first.Snapshot[path]
-		if index%5 == 4 {
+		if index%5 == 4 && index != 4 {
 			if exists {
 				t.Fatal("on-foot pilot received fabricated vessel health")
 			}
@@ -301,5 +301,33 @@ func TestVesselHullTelemetry(t *testing.T) {
 	}
 	if len(models) != 8 {
 		t.Fatalf("expected eight distinct vessel models, got %d", len(models))
+	}
+}
+
+func TestSharedVesselCrew(t *testing.T) {
+	now := time.Now()
+	pilot, err := newPilot(1, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gunner, err := newPilot(4, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := pilot.next(now.Add(5*time.Second), 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := gunner.next(now.Add(5*time.Second), 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"vehicle.state.name", "vehicle.state.class_name", "vehicle.state.health", "vehicle.state.shields.level", "vehicle.state.master_mode.mode"} {
+		if a.Snapshot[path].Value != b.Snapshot[path].Value {
+			t.Errorf("%s differs for shared vessel", path)
+		}
+	}
+	if b.Snapshot["actor.state.crew_role"].Value != "ACTOR_CREW_ROLE_GUNNER" {
+		t.Fatal("expected a gunner aboard the shared vessel")
 	}
 }

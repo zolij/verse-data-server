@@ -115,20 +115,28 @@ func (p *pilot) next(end time.Time, interval time.Duration) (batch, error) {
 	wave := func(t time.Time, seconds float64) float64 {
 		return math.Sin(t.Sub(p.start).Seconds()/seconds + phase)
 	}
+	shipIndex := p.index
+	if p.index == 4 {
+		shipIndex = 1
+	}
 	snapshot("game.state", "GAME_STATE_IN_GAME")
 	snapshot("game.game_mode", "Synthetic demo")
 	snapshot("game.debug.shard_name", "Demo shard 1")
 	snapshot("actor.state.player_name", fmt.Sprintf("Synthetic pilot %02d", p.index+1))
-	snapshot("actor.state.location.hierarchy.display_name", []string{"Demo system", fmt.Sprintf("Demo sector %d", p.index%4+1)})
+	snapshot("actor.state.location.hierarchy.display_name", []string{"Demo system", fmt.Sprintf("Demo sector %d", shipIndex%4+1)})
 	numeric("actor.vitals.heart_rate", func(t time.Time) float64 { return 68 + float64(p.index%8)*2 + 4*wave(t, 12) })
 	numeric("actor.vitals.health.current", func(time.Time) float64 { return 88 + float64(p.index%12) })
 	numeric("actor.vitals.health.max", func(time.Time) float64 { return 100 })
-	if p.index%5 == 4 {
+	if p.index%5 == 4 && p.index != 4 {
 		snapshot("actor.state.locomotion", "ACTOR_LOCOMOTION_STATE_ON_FOOT")
 		snapshot("actor.state.crew_role", "ACTOR_CREW_ROLE_UNSPECIFIED")
 	} else {
 		snapshot("actor.state.locomotion", "ACTOR_LOCOMOTION_STATE_SEATED")
-		snapshot("actor.state.crew_role", "ACTOR_CREW_ROLE_PILOT")
+		role := "ACTOR_CREW_ROLE_PILOT"
+		if p.index == 4 {
+			role = "ACTOR_CREW_ROLE_GUNNER"
+		}
+		snapshot("actor.state.crew_role", role)
 		vessels := [...]struct{ name, className string }{
 			{"Avenger Titan", "AEGS_Avenger_Titan"},
 			{"Cutlass Black", "DRAK_Cutlass_Black"},
@@ -139,12 +147,20 @@ func (p *pilot) next(end time.Time, interval time.Duration) (batch, error) {
 			{"C2 Hercules", "CRUS_Starlifter_C2"},
 			{"Freelancer", "MISC_Freelancer"},
 		}
-		vessel := vessels[(p.index-p.index/5)%len(vessels)]
-		snapshot("vehicle.state.name", vessel.name)
+		ordinal := shipIndex - shipIndex/5
+		vessel := vessels[ordinal%len(vessels)]
+		vesselName := vessel.name
+		if ordinal >= len(vessels) {
+			vesselName = fmt.Sprintf("%s %d", vessel.name, ordinal/len(vessels)+1)
+		}
+		snapshot("vehicle.state.name", vesselName)
 		snapshot("vehicle.state.class_name", vessel.className)
 		snapshot("vehicle.state.type", "VEHICLE_TYPE_SPACESHIP")
 		cycle := func(t time.Time) float64 {
-			return math.Mod(math.Max(0, t.Sub(p.start).Seconds())+float64(p.index%6)*20, 120)
+			return math.Mod(math.Max(0, t.Sub(p.start).Seconds())+float64(shipIndex%6)*20, 120)
+		}
+		shipWave := func(t time.Time, seconds float64) float64 {
+			return math.Sin(t.Sub(p.start).Seconds()/seconds + float64(shipIndex)*0.7)
 		}
 		phase := cycle(end)
 		landed := phase < 20 || phase >= 110
@@ -165,16 +181,16 @@ func (p *pilot) next(end time.Time, interval time.Duration) (batch, error) {
 			case phase >= 90 && phase < 110:
 				throttle = (110 - phase) / 20
 			}
-			return throttle * (120 + float64(p.index%6)*25 + 18*wave(t, 9))
+			return throttle * (120 + float64(shipIndex%6)*25 + 18*shipWave(t, 9))
 		})
 		numeric("vehicle.state.flight.instruments.hydrogen_fuel", func(t time.Time) float64 {
-			return math.Max(0.1, 0.9-float64(p.index%7)*0.07-math.Max(0, t.Sub(p.start).Seconds())/100000)
+			return math.Max(0.1, 0.9-float64(shipIndex%7)*0.07-math.Max(0, t.Sub(p.start).Seconds())/100000)
 		})
 		numeric("vehicle.state.shields.level", func(t time.Time) float64 {
-			return 0.75 + 0.08*wave(t, 20)
+			return 0.75 + 0.08*shipWave(t, 20)
 		})
 		numeric("vehicle.state.health", func(t time.Time) float64 {
-			return math.Min(1, 0.96-float64(p.index%4)*0.24+0.04*wave(t, 18))
+			return math.Min(1, 0.96-float64(shipIndex%4)*0.24+0.04*shipWave(t, 18))
 		})
 		snapshot("vehicle.state.lights_enabled", landed)
 	}
