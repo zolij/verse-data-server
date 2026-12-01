@@ -20,6 +20,10 @@ func main() {
 		log.Fatal("CREDENTIALS_FILE is required")
 	}
 	config := server.DefaultConfig(path)
+	config.IntrospectionURL = os.Getenv("WRITER_INTROSPECTION_URL")
+	config.IntrospectionClientID = os.Getenv("WRITER_INTROSPECTION_CLIENT_ID")
+	config.IntrospectionClientSecret = os.Getenv("WRITER_INTROSPECTION_CLIENT_SECRET")
+	config.IntrospectionAudience = os.Getenv("WRITER_INTROSPECTION_AUDIENCE")
 	limits := map[string]*int{
 		"MAX_CLIENTS":          &config.MaxClients,
 		"MAX_STATE_BYTES":      &config.MaxStateBytes,

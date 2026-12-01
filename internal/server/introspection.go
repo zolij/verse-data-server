@@ -31,7 +31,7 @@ var errIntrospectionInvalid = errors.New("introspection rejected credential")
 
 func newIntrospector(config introspectionConfig, client *http.Client) (*introspector, error) {
 	u, err := url.Parse(config.URL)
-	if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil ||
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil ||
 		u.Fragment != "" || config.ClientID == "" || config.ClientSecret == "" || config.Audience == "" {
 		return nil, errors.New("invalid introspection configuration")
 	}

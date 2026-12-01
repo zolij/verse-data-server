@@ -1,7 +1,5 @@
 # Writer token introspection
 
-**Implementation in progress:** the server does not yet enable this interface.
-
 This optional interface lets the server accept writer tokens issued by an
 independent identity service. It is an application profile of OAuth 2.0 Token
 Introspection (RFC 7662).
@@ -40,6 +38,7 @@ file credentials must not use the reserved `remote:` ID prefix.
 Introspection authentication failures and malformed or unauthorized responses
 are errors, not evidence that a token is valid. Only transient transport
 failures, timeouts, HTTP 429 and 5xx are eligible for the outage grace period;
+temporary exhaustion of the local introspection request limit is also eligible;
 an explicit `active:false`, a missing permission or an expired token invalidates
 the credential immediately. Grace does not make an unverified token valid.
 

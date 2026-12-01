@@ -29,8 +29,9 @@ type credentialEntry struct {
 }
 
 type credentials struct {
-	mu      sync.RWMutex
-	entries []credentialEntry
+	mu            sync.RWMutex
+	entries       []credentialEntry
+	reserveRemote bool
 }
 
 func (c *credentials) load(path string) error {
@@ -59,6 +60,7 @@ func (c *credentials) load(path string) error {
 	seenIDs := make(map[string]bool)
 	for _, v := range file.Credentials {
 		if v.ID == "" || strings.TrimSpace(v.ID) != v.ID || len(v.ID) > 128 ||
+			(c.reserveRemote && strings.HasPrefix(v.ID, "remote:")) ||
 			len(v.Key) < 32 || len(v.Key) > 512 || strings.ContainsAny(v.Key, " \t\r\n") ||
 			(v.Role != "writer" && v.Role != "reader") || seenIDs[v.Role+"\x00"+v.ID] {
 			c.clear()
@@ -77,6 +79,12 @@ func (c *credentials) load(path string) error {
 	c.entries = entries
 	c.mu.Unlock()
 	return nil
+}
+
+func (c *credentials) available() bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return len(c.entries) > 0
 }
 
 func (c *credentials) clear() {

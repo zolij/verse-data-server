@@ -60,6 +60,15 @@ fails closed and makes readiness fail; revoked active connections are closed.
 Kubernetes Secret projection itself may take longer than the polling interval.
 Do not use a `subPath` mount, which does not receive Secret updates.
 
+Optionally, writer credentials can also be validated by an independent
+RFC 7662 introspection service, while file-based writers and readers continue
+to work. Configure all four `WRITER_INTROSPECTION_*` variables below or none.
+Supply the client secret through a secret manager, not source control. The
+issuer must implement the [writer introspection contract](docs/TOKEN_INTROSPECTION.md).
+With this option enabled, `remote:` is reserved and cannot start any file
+credential ID. An invalid credentials file still fails closed, including for
+online writers. Reader keys never authorize writes.
+
 | Environment variable | Default | Meaning |
 | --- | ---: | --- |
 | `CREDENTIALS_FILE` | required | Path to JSON credentials |
@@ -71,6 +80,10 @@ Do not use a `subPath` mount, which does not receive Secret updates.
 | `MAX_READERS` | 10 | Concurrent SSE streams and separately concurrent snapshot requests |
 | `READER_BUFFER` | 64 | Pending changes per SSE stream |
 | `MAX_INFLIGHT_BATCHES` | 8 | Concurrent batch validations and commits |
+| `WRITER_INTROSPECTION_URL` | unset | HTTPS introspection endpoint |
+| `WRITER_INTROSPECTION_CLIENT_ID` | unset | Introspection client ID |
+| `WRITER_INTROSPECTION_CLIENT_SECRET` | unset | Introspection client secret |
+| `WRITER_INTROSPECTION_AUDIENCE` | unset | Required writer token audience |
 
 Numbers must be positive integers. The state-byte limit excludes replay
 metadata, validation allocations, buffers, and pending SSE updates: set the pod
@@ -79,6 +92,14 @@ memory limit with ample headroom. One SSE subscriber can retain up to
 also has per-entry overhead. For example, 200 gateways at one batch per second
 can create 720,000 entries per hour. Benchmark the actual payloads and
 container limits before production use.
+
+Online credentials are rechecked every 60 minutes. A previously verified
+credential may continue or reconnect for up to 30 minutes from the first
+transient verification failure; reconnecting does not extend that deadline.
+The disconnected-token cache lasts at most 30 minutes, is bounded and is lost
+on restart. Explicit rejection or expiry is never granted a grace period.
+Consequently, revocation can take roughly 60 minutes normally, or 90 minutes
+plus request timeout during an outage. This is not per-user read isolation.
 
 Build and test with Go 1.27:
 

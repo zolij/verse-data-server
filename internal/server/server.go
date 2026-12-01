@@ -18,15 +18,20 @@ import (
 )
 
 type Config struct {
-	CredentialsPath string
-	MaxClients      int
-	MaxStateBytes   int
-	MaxDedupEntries int
-	DedupRetention  time.Duration
-	MaxWriters      int
-	MaxReaders      int
-	ReaderBuffer    int
-	MaxInFlight     int
+	CredentialsPath           string
+	MaxClients                int
+	MaxStateBytes             int
+	MaxDedupEntries           int
+	DedupRetention            time.Duration
+	MaxWriters                int
+	MaxReaders                int
+	ReaderBuffer              int
+	MaxInFlight               int
+	IntrospectionURL          string
+	IntrospectionClientID     string
+	IntrospectionClientSecret string
+	IntrospectionAudience     string
+	introspectionHTTPClient   *http.Client
 }
 
 func DefaultConfig(path string) Config {
@@ -38,6 +43,8 @@ func DefaultConfig(path string) Config {
 type Server struct {
 	config      Config
 	creds       credentials
+	remote      *remoteCredentials
+	auth        chan struct{}
 	state       *state
 	schema      *jsonschema.Schema
 	ctx         context.Context
@@ -71,6 +78,20 @@ func New(config Config) (*Server, error) {
 		queries:     make(chan struct{}, config.MaxReaders),
 		inflight:    make(chan struct{}, config.MaxInFlight),
 		connections: make(map[string]context.CancelFunc)}
+	if config.IntrospectionURL != "" || config.IntrospectionClientID != "" ||
+		config.IntrospectionClientSecret != "" || config.IntrospectionAudience != "" {
+		checker, err := newIntrospector(introspectionConfig{
+			URL: config.IntrospectionURL, ClientID: config.IntrospectionClientID,
+			ClientSecret: config.IntrospectionClientSecret, Audience: config.IntrospectionAudience,
+		}, config.introspectionHTTPClient)
+		if err != nil {
+			cancel()
+			return nil, err
+		}
+		s.remote = newRemoteCredentials(checker, config.MaxClients+config.MaxWriters+1, 8)
+		s.auth = make(chan struct{}, config.MaxWriters+1)
+		s.creds.reserveRemote = true
+	}
 	if err := s.creds.load(config.CredentialsPath); err != nil {
 		cancel()
 		return nil, err
@@ -140,10 +161,41 @@ func acquire(ch chan struct{}) bool {
 }
 
 func (s *Server) ingest(w http.ResponseWriter, r *http.Request) {
-	identity, ok := s.creds.authorize(r.Header.Get("Authorization"), "writer")
+	header := r.Header.Get("Authorization")
+	identity, ok := s.creds.authorize(header, "writer")
+	var lease remoteLease
+	var remote bool
+	var token string
 	if !ok {
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
-		return
+		_, isReader := s.creds.authorize(header, "reader")
+		if isReader || s.remote == nil || !strings.HasPrefix(header, "Bearer ") {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		token = strings.TrimPrefix(header, "Bearer ")
+		if len(token) < 32 || len(token) > 512 || strings.ContainsAny(token, " \t\r\n") {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		if !s.creds.available() || !acquire(s.auth) {
+			http.Error(w, "authentication unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		var err error
+		lease, err = s.remote.authorize(r.Context(), token)
+		<-s.auth
+		if err != nil {
+			if errors.Is(err, errIntrospectionInvalid) {
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+			} else {
+				log.Printf("writer authentication unavailable: %v", err)
+				http.Error(w, "authentication unavailable", http.StatusServiceUnavailable)
+			}
+			return
+		}
+		remote = true
+		defer s.remote.release(lease)
+		identity = credentialEntry{id: lease.id, role: "writer", hash: lease.hash}
 	}
 	if !acquire(s.writers) {
 		w.Header().Set("Retry-After", "5")
@@ -165,7 +217,7 @@ func (s *Server) ingest(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithCancel(s.ctx)
 	defer cancel()
 	s.mu.Lock()
-	if !s.creds.valid(identity) {
+	if !s.writerValid(identity, remote, lease) {
 		s.mu.Unlock()
 		conn.Close(websocket.StatusPolicyViolation, "revoked")
 		return
@@ -189,7 +241,11 @@ func (s *Server) ingest(w http.ResponseWriter, r *http.Request) {
 		s.state.disconnect(identity.id, owner)
 		s.mu.Unlock()
 	}()
-	go s.watchCredential(ctx, cancel, identity)
+	if remote {
+		go s.watchRemoteCredential(ctx, cancel, lease, token)
+	} else {
+		go s.watchCredential(ctx, cancel, identity)
+	}
 	for {
 		kind, data, err := conn.Read(ctx)
 		if err != nil {
@@ -214,7 +270,7 @@ func (s *Server) ingest(w http.ResponseWriter, r *http.Request) {
 			conn.Close(websocket.StatusInvalidFramePayloadData, "invalid batch")
 			return
 		}
-		if !s.creds.valid(identity) {
+		if !s.writerValid(identity, remote, lease) {
 			<-s.inflight
 			conn.Close(websocket.StatusPolicyViolation, "revoked")
 			return
@@ -239,6 +295,36 @@ func (s *Server) ingest(w http.ResponseWriter, r *http.Request) {
 		done()
 		if err != nil {
 			return
+		}
+	}
+}
+
+func (s *Server) writerValid(identity credentialEntry, remote bool, lease remoteLease) bool {
+	if remote {
+		return s.creds.available() && s.remote.valid(lease)
+	}
+	return s.creds.valid(identity)
+}
+
+func (s *Server) watchRemoteCredential(ctx context.Context, cancel context.CancelFunc, lease remoteLease, token string) {
+	t := time.NewTicker(time.Second)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			if !s.creds.available() || !s.remote.valid(lease) {
+				cancel()
+				return
+			}
+			if err := s.remote.check(ctx, token, lease.record, true); err != nil {
+				if ctx.Err() == nil {
+					log.Printf("writer revalidation failed: %v", err)
+					cancel()
+				}
+				return
+			}
 		}
 	}
 }
