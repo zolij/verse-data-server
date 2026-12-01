@@ -185,30 +185,34 @@ published tag, Ingress class, TLS Secret name, and hostname in **both** the TLS
 and rule patches. To target a namespace, uncomment and edit the `namespace`
 field; the namespace must already exist. Without it, kubectl uses the current
 context's namespace. The `local` directory is ignored by Git; the tracked
-example contains only placeholders. Review the rendered resources and the
-current kubectl context before applying:
+example contains only placeholders.
+
+Copy your private credentials file into the overlay. Kustomize generates the
+`verse-data-server-credentials` Secret with a fixed name from this file, in the
+same namespace as the Deployment. Keep the local file private; it is not
+encrypted by Git or Kubernetes.
 
 ```sh
+install -m 600 /secure/path/credentials.json overlays/local/credentials.json
 kubectl config current-context
-kubectl kustomize overlays/local
 ```
 
-Create the credential Secret from a local private file, and provision a TLS
-Secret with a certificate for the configured hostname in the same namespace.
-For example, with the TLS Secret name from the example overlay:
+Review the rendered resources with care: `kubectl kustomize overlays/local`
+prints the Secret, whose base64-encoded contents are not encrypted. Do not put
+the output in logs or source control. Provision the TLS Secret with a
+certificate for the configured hostname in the same namespace. For example,
+with the TLS Secret name from the example overlay:
 
 ```sh
-kubectl create secret generic verse-data-server-credentials \
-  --from-file=credentials.json=/secure/path/credentials.json
-kubectl create secret tls verse-data-server-tls \
+kubectl -n <namespace> create secret tls verse-data-server-tls \
   --cert=/secure/path/tls.crt --key=/secure/path/tls.key
-kubectl apply -k overlays/local
+kubectl -n <namespace> apply -k overlays/local
 ```
 
-The Secret creation commands use the current context's namespace. If the
-overlay specifies a namespace, pass `-n <namespace>` to both Secret creation
-commands so they match the deployment. Use existing Secrets instead of creating
-them again if they are already provisioned.
+Replace `<namespace>` with the overlay namespace, or the context namespace if
+the overlay does not set one. Use the existing TLS Secret if already
+provisioned. After changing credentials, update the local file and apply the
+overlay again; the server reloads projected Secret updates automatically.
 
 For online writers, add the following environment entries to the Deployment
 and provision the referenced Secret securely. The audience and client

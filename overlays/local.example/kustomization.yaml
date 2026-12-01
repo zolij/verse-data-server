@@ -5,6 +5,13 @@ resources:
 
 # namespace: verse-data
 
+secretGenerator:
+  - name: verse-data-server-credentials
+    files:
+      - credentials.json
+    options:
+      disableNameSuffixHash: true
+
 images:
   - name: ghcr.io/zolij/verse-data-server
     newName: ghcr.io/zolij/verse-data-server
