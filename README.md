@@ -182,9 +182,11 @@ cp -R overlays/local.example overlays/local
 
 In `overlays/local/kustomization.yaml`, set the image name and a
 published tag, Ingress class, TLS Secret name, and hostname in **both** the TLS
-and rule patches. The `local` directory is ignored by Git; the tracked example
-contains only placeholders. Review the rendered resources and the current
-kubectl context before applying:
+and rule patches. To target a namespace, uncomment and edit the `namespace`
+field; the namespace must already exist. Without it, kubectl uses the current
+context's namespace. The `local` directory is ignored by Git; the tracked
+example contains only placeholders. Review the rendered resources and the
+current kubectl context before applying:
 
 ```sh
 kubectl config current-context
@@ -203,9 +205,10 @@ kubectl create secret tls verse-data-server-tls \
 kubectl apply -k overlays/local
 ```
 
-These commands use the current context's namespace; select the intended
-namespace consistently for Secrets and deployment. Use the existing Secrets
-instead of creating them again if they are already provisioned.
+The Secret creation commands use the current context's namespace. If the
+overlay specifies a namespace, pass `-n <namespace>` to both Secret creation
+commands so they match the deployment. Use existing Secrets instead of creating
+them again if they are already provisioned.
 
 For online writers, add the following environment entries to the Deployment
 and provision the referenced Secret securely. The audience and client

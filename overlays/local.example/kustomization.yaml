@@ -3,6 +3,8 @@ kind: Kustomization
 resources:
   - ../../deploy
 
+# namespace: verse-data
+
 images:
   - name: ghcr.io/zolij/verse-data-server
     newName: ghcr.io/zolij/verse-data-server
