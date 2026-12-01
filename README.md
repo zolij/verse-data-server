@@ -123,6 +123,23 @@ about 15 seconds; the largest measured ACK latency was below 1 ms. Go's reported
 heap allocation at the end was about 9 MiB. This is a local in-process test,
 not an ingress, production-capacity, maximum-payload or latency guarantee.
 
+## Container image publishing
+
+The GitHub Actions workflow publishes the server image for `linux/amd64` to
+`ghcr.io/zolij/verse-data-server` (or the corresponding repository name in a
+fork). Pushing a Git tag beginning with `v`, such as `v1.2.3`, publishes the
+matching image tag and `sha-<full-commit-sha>`. Git tag characters unsupported
+in Docker tags are replaced with `-`. A manual workflow run publishes the SHA
+tag; when run on `main`, it also updates `latest`. Pushes to `main` do not
+automatically publish an image, and version tag pushes do not update `latest`.
+The simulator image is not published by this workflow.
+
+The workflow authenticates with `GITHUB_TOKEN` and requires permission to write
+packages. GHCR packages may initially be private; configure package visibility
+or registry credentials for consumers as needed. For Kubernetes, replace the
+manifest's placeholder image tag with a published tag and configure an
+`imagePullSecret` if the cluster cannot pull the package anonymously.
+
 ## API
 
 All API paths except health checks require `Authorization: Bearer <key>`. Do
